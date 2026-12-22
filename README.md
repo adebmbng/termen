@@ -5,7 +5,11 @@ A terminal emulator for the browser and Node. The terminal core is Rust
 a small TypeScript layer handles canvas drawing and input. The name is from
 Indonesian *temen*, "friend".
 
-> Early proof of concept. Not published to npm yet.
+> Alpha: usable, but the API may change between releases.
+
+```sh
+npm install termen
+```
 
 ```js
 import { Terminal } from 'termen';
@@ -43,3 +47,5 @@ npm run demo -- claude   # or any other program
 ## License
 
 MIT, with Apache-2.0 parts from Alacritty. See [NOTICE](NOTICE).
+Licenses of the bundled Rust crates are in
+[THIRD-PARTY-LICENSES](THIRD-PARTY-LICENSES).

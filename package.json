@@ -1,8 +1,8 @@
 {
   "name": "termen",
-  "version": "0.1.0-alpha.1",
+  "version": "0.1.0-alpha.2",
   "description": "Terminal emulator for the browser and Node, with a Rust core compiled to WebAssembly",
-  "license": "MIT",
+  "license": "MIT AND Apache-2.0",
   "type": "module",
   "main": "./dist/termen.cjs",
   "module": "./dist/termen.js",
@@ -21,6 +21,7 @@
     "LICENSE",
     "LICENSE-APACHE",
     "NOTICE",
+    "THIRD-PARTY-LICENSES",
     "README.md"
   ],
   "sideEffects": false,
@@ -28,7 +29,8 @@
     "build": "scripts/build-wasm.sh && npm run build:js",
     "build:js": "node scripts/build-js.js && tsc -p tsconfig.json",
     "test": "cargo test && node --test test/*.test.js",
-    "demo": "node demo/server.js"
+    "demo": "node demo/server.js",
+    "prepublishOnly": "npm run build && npm test"
   },
   "devDependencies": {
     "@xterm/headless": "^6.0.0",
@@ -40,5 +42,20 @@
     "playwright": "^1.66.0",
     "typescript": "^5.9.0",
     "ws": "^8.22.1"
-  }
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/adebmbng/termen.git"
+  },
+  "homepage": "https://github.com/adebmbng/termen#readme",
+  "bugs": "https://github.com/adebmbng/termen/issues",
+  "keywords": [
+    "terminal",
+    "terminal-emulator",
+    "xterm",
+    "wasm",
+    "webassembly",
+    "rust",
+    "alacritty"
+  ]
 }
