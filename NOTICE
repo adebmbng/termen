@@ -1,0 +1,7 @@
+termen is MIT licensed (see LICENSE).
+
+It includes a modified copy of alacritty_terminal 0.26.0
+(https://github.com/alacritty/alacritty), licensed under the Apache License 2.0
+(see LICENSE-APACHE). Changes, all in crates/alacritty-core:
+- removed the event_loop, sync, thread and tty modules, which need an OS
+- turning origin mode off (CSI ? 6 l) moves the cursor home, as xterm does

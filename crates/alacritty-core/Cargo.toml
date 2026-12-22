@@ -1,0 +1,22 @@
+[package]
+name = "alacritty-core"
+version = "0.26.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "alacritty_terminal 0.26.0 without PTY, event loop and threading modules"
+publish = false
+
+[lib]
+name = "alacritty_terminal"
+
+[features]
+default = []
+serde = []
+
+[dependencies]
+base64 = "0.22.0"
+bitflags = "2.4.1"
+log = "0.4"
+regex-automata = "0.4.3"
+unicode-width = "0.2.0"
+vte = { version = "0.15.0", default-features = false, features = ["std", "ansi"] }
