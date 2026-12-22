@@ -9,6 +9,9 @@ import { SearchText } from './search';
 const URL_PATTERN = /\bhttps?:\/\/[^\s"'<>`{}|\\^│]+/g;
 const isMac = () => /Mac|iP(hone|ad|od)/.test(globalThis.navigator?.platform ?? '');
 
+/** A link under the mouse, with its cells on each row. */
+interface Link { uri: string; rows: Hover[] }
+
 export class Terminal extends HeadlessTerminal {
   element: HTMLElement | undefined;
   /** Receives keyboard, IME and clipboard input. */
@@ -23,7 +26,7 @@ export class Terminal extends HeadlessTerminal {
   private focused = false;
   private composing = false;
   private lastCursor = -1;
-  private hover: (Hover & { uri: string }) | undefined;
+  private hover: Link | undefined;
   private touched = new Set<number>();
   private marks: Mark[][] = [];
   private markedPattern: RegExp | undefined;
@@ -157,7 +160,7 @@ export class Terminal extends HeadlessTerminal {
     this.lastCursor = visible ? y : -1;
     const frame = core.render(cols, rows);
     this.updateMarks(frame, info);
-    renderer.paint(frame, info, cols, rows, { visible, focused: this.focused, x: info.cursorX, y }, this.hover, this.marks, touched, (x, row) => core.cellText(x, row));
+    renderer.paint(frame, info, cols, rows, { visible, focused: this.focused, x: info.cursorX, y }, this.hover?.rows, this.marks, touched, (x, row) => core.cellText(x, row));
     touched.clear();
     this.scrollbar?.update(info.history, info.history - info.displayOffset, rows, rows * renderer.cellHeight);
     const { textarea } = this;
@@ -218,6 +221,7 @@ export class Terminal extends HeadlessTerminal {
       if (e.isComposing || e.keyCode === 229) return;
       // Handled keys stop here, so page shortcuts do not fire as well.
       if (this.shortcut(e)) { e.preventDefault(); e.stopPropagation(); return; }
+      if (this.isPaste(e)) { e.stopPropagation(); return; }
       const data = this.encode(e, e.repeat ? KeyEvent.Repeat : KeyEvent.Press);
       if (e.code && e.key !== 'Dead' && (data !== undefined || !e.metaKey)) pressed.add(e.code);
       if (data === undefined) return;
@@ -321,6 +325,13 @@ export class Terminal extends HeadlessTerminal {
     return false;
   }
 
+  /** Ctrl+Shift+V: browsers then fire a paste event, unless the key press is cancelled. */
+  private isPaste(e: KeyboardEvent): boolean {
+    if (isMac() || !e.ctrlKey || !e.shiftKey || e.altKey || e.metaKey) return false;
+    // Layouts without Latin letters go by the physical key.
+    return e.key.toLowerCase() === 'v' || (e.code === 'KeyV' && e.key > '\x7f');
+  }
+
   // --- mouse and links ---
 
   private cell(e: MouseEvent): { x: number; y: number; right: boolean } {
@@ -419,30 +430,34 @@ export class Terminal extends HeadlessTerminal {
       let from = x, to = x + 1;
       while (from > 0 && this.core.cellLink(from - 1, y) === uri) from--;
       while (to < this.cols && this.core.cellLink(to, y) === uri) to++;
-      this.setHover({ y, from, to, uri });
+      this.setHover({ uri, rows: [{ y, from, to }] });
       return;
     }
-    // Compare per cell, since wide characters make string offsets and columns differ.
-    let text = '';
-    const columns: number[] = [];
-    for (let i = 0; i < this.cols; i++) {
-      const cell = this.core.cellText(i, y);
-      for (let k = 0; k < cell.length; k++) columns.push(i);
-      text += cell;
-    }
-    for (const match of text.matchAll(URL_PATTERN)) {
-      const found = match[0].replace(/[.,;:!?)\]]+$/, '');
-      const from = columns[match.index], to = columns[match.index + found.length - 1] + 1;
-      if (x >= from && x < to) { this.setHover({ y, from, to, uri: found }); return; }
-    }
-    this.setHover(undefined);
+    this.setHover(this.urlAt(x, y));
   }
 
-  private setHover(hover: (Hover & { uri: string }) | undefined): void {
-    const old = this.hover;
-    if (old?.uri === hover?.uri && old?.y === hover?.y && old?.from === hover?.from) return;
-    if (old) this.touched.add(old.y);
-    if (hover) this.touched.add(hover.y);
+  /** The plain-text URL at a cell. It may continue on wrapped rows, also out of view. */
+  private urlAt(x: number, y: number): Link | undefined {
+    const { core } = this, top = this.buffer.active.viewportY, row = top + y;
+    // URLs hold no spaces, so a row with one ends the search.
+    const open = (index: number) => !/\s/.test(core.rowText(index, false) ?? ' ');
+    let first = row, last = row;
+    while (first > 0 && core.rowWraps(first - 1) && (first === row || open(first))) first--;
+    while (core.rowWraps(last) && (last === row || open(last))) last++;
+    const text = new SearchText(core, first, last - first + 1);
+    for (const [start, end] of text.matches(URL_PATTERN)) {
+      const uri = text.slice(start, end).replace(/[.,;:!?)\]]+$/, '');
+      const cells = text.cells([start, start + uri.length]);
+      if (!cells.some(c => c.row === row && x >= c.from && x <= c.to)) continue;
+      return { uri, rows: cells.map(c => ({ y: c.row - top, from: c.from, to: c.to + 1 })) };
+    }
+    return undefined;
+  }
+
+  private setHover(hover: Link | undefined): void {
+    const old = this.hover, first = old?.rows[0], next = hover?.rows[0];
+    if (old?.uri === hover?.uri && first?.y === next?.y && first?.from === next?.from) return;
+    for (const { y } of [...old?.rows ?? [], ...hover?.rows ?? []]) this.touched.add(y);
     this.hover = hover;
     if (this.element) {
       this.element.style.cursor = hover ? 'pointer' : 'text';

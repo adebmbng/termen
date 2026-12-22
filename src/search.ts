@@ -50,6 +50,8 @@ export class SearchText {
     return found;
   }
 
+  slice(start: number, end: number): string { return this.text.slice(start, end); }
+
   private rowAt(offset: number): number {
     let low = 0, high = this.starts.length - 2;
     while (low < high) {
