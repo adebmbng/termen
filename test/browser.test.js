@@ -216,3 +216,45 @@ test('the scrollbar shows when needed and drags', async () => {
   await page.evaluate(() => { term.options.scrollbar = false; });
   assert.equal(await shown(), false);
 });
+
+test('a link that wraps opens whole from any of its rows', async () => {
+  const uri = await page.evaluate(() => {
+    term.setLinkHandler((_, uri) => { (window.links ??= []).push(uri); });
+    const uri = 'https://example.com/' + 'a'.repeat(term.cols * 2);
+    term.write(`see ${uri}. ok\r\nnext`);
+    return uri;
+  });
+  await page.keyboard.down('ControlOrMeta');
+  for (const y of [0, 1, 2]) await page.mouse.click(...await at(5, y));
+  await page.mouse.click(...await at(1, 3));
+  await page.keyboard.up('ControlOrMeta');
+  assert.deepEqual(await page.evaluate(() => window.links), [uri, uri, uri]);
+  // Every row of the link is underlined, not only the one under the mouse.
+  await page.mouse.move(...await at(5, 1));
+  await frame();
+  const ink = () => page.evaluate(() => [0, 1, 2].map(y => {
+    const c = document.querySelector('.termen canvas'), h = c.height / term.rows;
+    return c.getContext('2d').getImageData(0, y * h, c.width, h).data.reduce((a, b) => a + b, 0);
+  }));
+  const hovered = await ink();
+  await page.mouse.move(...await at(5, 10));
+  await frame();
+  (await ink()).forEach((plain, y) => assert.ok(hovered[y] > plain, `row ${y}`));
+});
+
+test('Ctrl+Shift+V is left to the browser to paste, except on macOS', async () => {
+  const press = (platform, flags) => page.evaluate(([platform, flags]) => {
+    Object.defineProperty(navigator, 'platform', { value: platform, configurable: true });
+    term.options.kittyKeyboard = true;
+    term.write(`\x1b[=${flags}u`);
+    const event = new KeyboardEvent('keydown', { key: 'V', code: 'KeyV', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true });
+    term.textarea.dispatchEvent(event);
+    return event.defaultPrevented;
+  }, [platform, flags]);
+  for (const flags of [0, 1]) {
+    assert.equal(await press('Linux x86_64', flags), false);
+    assert.equal(await sent(), '');
+  }
+  assert.equal(await press('MacIntel', 0), true);
+  assert.equal(await sent(), '\x16');
+});

@@ -92,11 +92,11 @@ export class Renderer {
   }
 
   /** `touched` lists rows whose cursor, hover or highlights changed. */
-  paint(frame: Frame, info: Info, cols: number, rows: number, cursor: Cursor, hover: Hover | undefined, marks: Mark[][], touched: Set<number>, cellText: (x: number, y: number) => string): void {
+  paint(frame: Frame, info: Info, cols: number, rows: number, cursor: Cursor, hover: Hover[] | undefined, marks: Mark[][], touched: Set<number>, cellText: (x: number, y: number) => string): void {
     this.ctx.textBaseline = 'alphabetic';
     for (let y = 0; y < rows; y++) {
       if (!this.all && !frame.dirty[y] && !touched.has(y)) continue;
-      this.row(frame.cells, info, cols, y, cursor, hover?.y === y ? hover : undefined, marks[y], cellText);
+      this.row(frame.cells, info, cols, y, cursor, hover?.find(row => row.y === y), marks[y], cellText);
     }
     this.all = false;
   }
