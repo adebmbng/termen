@@ -1,6 +1,6 @@
 {
   "name": "@adebmbng/termen",
-  "version": "0.1.0-alpha.2",
+  "version": "0.1.0-alpha.3",
   "description": "Terminal emulator for the browser and Node, with a Rust core compiled to WebAssembly",
   "license": "MIT AND Apache-2.0",
   "type": "module",

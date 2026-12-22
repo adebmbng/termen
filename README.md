@@ -69,6 +69,7 @@ better) and bundle size with dependencies, CSS and wasm. Best in bold.
 
 Median of 3 runs on an Apple M6 with Chrome 159, 160×40 cells at 2x scale,
 measured on 22 December 2026. An empty page costs 0.1–0.3 ms per frame.
+termen 0.1.0-alpha.3 adds features and is 274 KB (107 KB).
 
 What to keep in mind:
 
