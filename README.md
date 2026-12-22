@@ -26,6 +26,36 @@ input, mouse reporting and selection. In Node, use `HeadlessTerminal`.
 
 termen does not start processes. Pair it with a PTY such as `node-pty`.
 
+## Benchmarks
+
+Main-thread time per frame (lower is better), text throughput (higher is
+better) and bundle size with dependencies, CSS and wasm. Best in bold.
+
+| | Full repaint | Scrolling logs | Small update | Throughput | Size (gzip) |
+|---|---|---|---|---|---|
+| **termen** 0.1.0-alpha.2 | **3.5 ms** | 2.5 ms | 0.9 ms | **173 MB/s** | 262 KB (102 KB) |
+| xterm.js 6.0.0, DOM | 4.8 ms | 5.2 ms | 1.0 ms | 99 MB/s | 350 KB (90 KB) |
+| xterm.js 6.0.0, WebGL addon | 4.6 ms | **2.2 ms** | **0.7 ms** | 102 MB/s | 476 KB (126 KB) |
+| ghostty-web 0.4.0 | 6.1 ms | 5.4 ms | 2.4 ms | 86 MB/s | 636 KB (185 KB) |
+| wterm 0.6.1, DOM | 4.9 ms | 4.7 ms | 1.1 ms | 63 MB/s | **238 KB (82 KB)** |
+| wterm 0.6.1, WebGL | 3.6 ms | 2.5 ms | 1.4 ms | 62 MB/s | **238 KB (82 KB)** |
+
+Median of 3 runs on an Apple M6 with Chrome 159, 160×40 cells at 2x scale,
+measured on 22 December 2026. An empty page costs 0.1–0.3 ms per frame.
+
+What to keep in mind:
+
+- These come from termen's author, on one machine and one browser. Differences
+  of a few tenths of a millisecond are close to the noise.
+- Only main-thread time is counted, not work on the GPU or in other processes.
+- termen needs a GPU to be fast. In an earlier test with software rendering, a
+  full repaint took 6.2 ms, against 4.2 ms for xterm.js' DOM renderer.
+- Speed is not everything: xterm.js is far more mature and has features termen
+  lacks (see below).
+
+Run it yourself with `npm run bench`, which needs Google Chrome. The code is in
+[bench](https://github.com/adebmbng/termen/tree/main/bench).
+
 ## Not done yet
 
 Search, screen reader output, a scrollbar, the kitty keyboard protocol, inline
