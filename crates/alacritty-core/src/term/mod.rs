@@ -1293,7 +1293,7 @@ impl<T: EventListener> Handler for Term<T> {
         trace!("Pushing `{mode:?}` keyboard mode into the stack");
 
         if self.keyboard_mode_stack.len() >= KEYBOARD_MODE_STACK_MAX_DEPTH {
-            let removed = self.title_stack.remove(0);
+            let removed = self.keyboard_mode_stack.remove(0);
             trace!(
                 "Removing '{removed:?}' from bottom of keyboard mode stack that exceeds its \
                  maximum depth"
@@ -1326,6 +1326,17 @@ impl<T: EventListener> Handler for Term<T> {
         }
 
         self.set_keyboard_mode(mode.into(), apply);
+
+        // Store the result as the current stack entry, so that queries, pops and
+        // screen switches see it.
+        let active = KeyboardModes::from_bits_truncate(
+            ((self.mode & TermMode::KITTY_KEYBOARD_PROTOCOL).bits()
+                / TermMode::DISAMBIGUATE_ESC_CODES.bits()) as u8,
+        );
+        match self.keyboard_mode_stack.last_mut() {
+            Some(current) => *current = active,
+            None => self.keyboard_mode_stack.push(active),
+        }
     }
 
     #[inline]

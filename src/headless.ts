@@ -1,9 +1,13 @@
 import { Color, Core, type Mode } from './core';
 import { Emitter, type Disposable } from './emitter';
+import { SearchText, searchPattern, type SearchOptions, type SearchResult } from './search';
 
 export interface Theme {
   foreground?: string; background?: string; cursor?: string; cursorAccent?: string;
   selectionBackground?: string; selectionForeground?: string;
+  /** Painted over the background of search matches, so it should be translucent. */
+  searchMatchBackground?: string;
+  scrollbarSliderBackground?: string;
   black?: string; red?: string; green?: string; yellow?: string;
   blue?: string; magenta?: string; cyan?: string; white?: string;
   brightBlack?: string; brightRed?: string; brightGreen?: string; brightYellow?: string;
@@ -23,6 +27,10 @@ export interface TerminalOptions {
   disableStdin?: boolean;
   /** Fit to the parent element whenever its size changes. */
   autoFit?: boolean;
+  /** Show a scrollbar over the right edge while scrolled back or when the mouse is near. */
+  scrollbar?: boolean;
+  /** Let programs turn on the kitty keyboard protocol, which tells apart keys such as Enter and Shift+Enter. */
+  kittyKeyboard?: boolean;
   /** Accepted for xterm.js compatibility; has no effect. */
   allowProposedApi?: boolean;
 }
@@ -31,7 +39,7 @@ export const DEFAULT_OPTIONS = {
   cols: 80, rows: 24, scrollback: 1000,
   fontFamily: 'monospace', fontSize: 15, lineHeight: 1, fontWeight: 'normal', fontWeightBold: 'bold',
   cursorBlink: false, cursorStyle: 'block', drawBoldTextInBrightColors: true, theme: {} as Theme,
-  macOptionIsMeta: false, disableStdin: false, autoFit: false, allowProposedApi: false,
+  macOptionIsMeta: false, disableStdin: false, autoFit: false, scrollbar: true, kittyKeyboard: false, allowProposedApi: false,
 } satisfies Required<TerminalOptions>;
 
 const ANSI: [keyof Theme, string][] = [
@@ -77,6 +85,8 @@ export class HeadlessTerminal {
   readonly buffer: { readonly active: BufferView };
   protected readonly core: Core;
   protected disposed = false;
+  /** What to highlight, set by the last search. */
+  protected searchPattern: RegExp | undefined;
   private addons: Disposable[] = [];
 
   protected readonly dataEmitter = new Emitter<string>();
@@ -126,7 +136,7 @@ export class HeadlessTerminal {
   }
 
   private pushOptions(o: Required<TerminalOptions>): void {
-    this.core.setOptions(o.scrollback, ['block', 'underline', 'bar'].indexOf(o.cursorStyle), o.cursorBlink, o.drawBoldTextInBrightColors);
+    this.core.setOptions(o.scrollback, ['block', 'underline', 'bar'].indexOf(o.cursorStyle), o.cursorBlink, o.drawBoldTextInBrightColors, o.kittyKeyboard);
     ANSI.forEach(([name, fallback], i) => this.core.setColor(i, parseColor(o.theme[name], fallback)));
     const foreground = parseColor(o.theme.foreground, '#ffffff');
     this.core.setColor(Color.Foreground, foreground);
@@ -226,6 +236,37 @@ export class HeadlessTerminal {
   selectAll(): void { this.core.selectAll(); this.selectionChanged(); }
   clearSelection(): void { this.core.selectClear(); this.selectionChanged(); }
   protected selectionChanged(): void { this.refresh(); this.selectionEmitter.fire(); }
+
+  /**
+   * Select the next match below the selection, wrapping around at the end, and
+   * scroll to it. Without a selection it starts at the top of the view. All
+   * matches stay highlighted until `clearSearch`. Returns undefined if nothing
+   * matches or a regular expression is invalid.
+   */
+  findNext(query: string, options: SearchOptions = {}): SearchResult | undefined { return this.find(query, options, true); }
+  /** Like `findNext`, but upwards, and starting at the bottom of the view. */
+  findPrevious(query: string, options: SearchOptions = {}): SearchResult | undefined { return this.find(query, options, false); }
+  /** Remove the highlights. The last match stays selected. */
+  clearSearch(): void { this.searchPattern = undefined; this.refresh(); }
+
+  private find(query: string, options: SearchOptions, forward: boolean): SearchResult | undefined {
+    const pattern = this.searchPattern = searchPattern(query, options);
+    const { history, displayOffset } = this.core.info(), top = history - displayOffset;
+    const text = pattern && new SearchText(this.core, 0, history + this.rows);
+    const matches = pattern ? text!.matches(pattern) : [];
+    if (!matches.length) { this.clearSelection(); return undefined; }
+    const selected = this.core.selectionStart();
+    const origin = selected ? text!.offset(selected.row, selected.x) : text!.offset(forward ? top : top + this.rows, 0);
+    const stay = !selected || options.incremental;
+    // The first match below, and for searching upwards the one before it.
+    const below = matches.findIndex(([start]) => start > origin || (start === origin && forward === !!stay));
+    const index = forward ? Math.max(0, below) : (below > 0 ? below : matches.length) - 1;
+    const cells = text!.cells(matches[index]), first = cells[0], last = cells.at(-1)!;
+    this.core.selectRange(first.row, first.from, last.row, last.to);
+    if (first.row < top || last.row >= top + this.rows) this.scrollLines(first.row - Math.floor(this.rows / 2) - top);
+    this.selectionChanged();
+    return { index, count: matches.length };
+  }
 
   loadAddon(addon: { activate(terminal: any): void; dispose(): void }): void {
     addon.activate(this);

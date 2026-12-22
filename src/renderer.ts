@@ -3,10 +3,12 @@ import { CELL_WORDS, Flag, type Frame, type Info } from './core';
 export interface Style {
   fontFamily: string; fontSize: number; lineHeight: number;
   fontWeight: string | number; fontWeightBold: string | number;
-  selectionBackground: string; selectionForeground: string | undefined; cursorAccent: string | undefined;
+  selectionBackground: string; selectionForeground: string | undefined; searchMatchBackground: string; cursorAccent: string | undefined;
 }
 export interface Cursor { visible: boolean; focused: boolean; x: number; y: number }
 export interface Hover { y: number; from: number; to: number }
+/** Highlighted cells of a row; `to` is the last column. */
+export interface Mark { from: number; to: number }
 
 const hexCache = new Map<number, string>();
 function css(rgb: number): string {
@@ -89,17 +91,17 @@ export class Renderer {
     this.all = true;
   }
 
-  /** `touched` lists rows whose cursor or hover state changed. */
-  paint(frame: Frame, info: Info, cols: number, rows: number, cursor: Cursor, hover: Hover | undefined, touched: Set<number>, cellText: (x: number, y: number) => string): void {
+  /** `touched` lists rows whose cursor, hover or highlights changed. */
+  paint(frame: Frame, info: Info, cols: number, rows: number, cursor: Cursor, hover: Hover | undefined, marks: Mark[][], touched: Set<number>, cellText: (x: number, y: number) => string): void {
     this.ctx.textBaseline = 'alphabetic';
     for (let y = 0; y < rows; y++) {
       if (!this.all && !frame.dirty[y] && !touched.has(y)) continue;
-      this.row(frame.cells, info, cols, y, cursor, hover?.y === y ? hover : undefined, cellText);
+      this.row(frame.cells, info, cols, y, cursor, hover?.y === y ? hover : undefined, marks[y], cellText);
     }
     this.all = false;
   }
 
-  private row(cells: Uint32Array, info: Info, cols: number, y: number, cursor: Cursor, hover: Hover | undefined, cellText: (x: number, y: number) => string): void {
+  private row(cells: Uint32Array, info: Info, cols: number, y: number, cursor: Cursor, hover: Hover | undefined, marks: Mark[] | undefined, cellText: (x: number, y: number) => string): void {
     const { ctx, w, h } = this;
     const top = y * h, start = y * cols * CELL_WORDS;
     ctx.fillStyle = css(info.background);
@@ -119,6 +121,14 @@ export class Renderer {
         ctx.fillRect(x * w, top, (end - x) * w, h);
       }
       x = end;
+    }
+
+    if (marks?.length) {
+      ctx.fillStyle = this.style.searchMatchBackground;
+      for (const { from, to } of marks) {
+        // The current match is selected and keeps the selection colour.
+        for (let x = from; x <= to; x++) if (!(cells[start + x * CELL_WORDS + 3] & Flag.Selected)) ctx.fillRect(x * w, top, w, h);
+      }
     }
 
     // ASCII in one style is drawn as a run, which is far cheaper than per cell.

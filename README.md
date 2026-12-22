@@ -22,9 +22,36 @@ socket.onmessage = event => term.write(event.data);
 
 The API follows the commonly used parts of xterm.js, including a `FitAddon`.
 Other xterm.js addons do not work. Built in: fitting, Cmd/Ctrl+click links, IME
-input, mouse reporting and selection. In Node, use `HeadlessTerminal`.
+input, mouse reporting, selection, search and a scrollbar. In Node, use
+`HeadlessTerminal`.
 
 termen does not start processes. Pair it with a PTY such as `node-pty`.
+
+### Search
+
+```js
+term.findNext('error');      // { index: 0, count: 12 }, or undefined if nothing matches
+term.findPrevious('err(or|no)', { regex: true, caseSensitive: true, wholeWord: true });
+term.clearSearch();          // remove the highlights
+```
+
+The current match is selected and the others are highlighted. Pass
+`incremental: true` when searching as the user types. There is no built-in search
+box; the [demo](https://github.com/adebmbng/termen/tree/main/demo) has a small one.
+
+### Keyboard
+
+`new Terminal({ kittyKeyboard: true })` lets programs turn on the
+[kitty keyboard protocol](https://sw.kovidgoyal.net/kitty/keyboard-protocol/), so
+that they can tell Shift+Enter from Enter, for example. It is off by default.
+Cmd and Super shortcuts stay with the browser, and the unshifted form of symbol
+keys assumes a US layout.
+
+### Scrollbar
+
+It lies over the last column while scrolled back, or when the mouse is near the
+right edge. Turn it off with `scrollbar: false`. The theme colours are
+`scrollbarSliderBackground` and, for search, `searchMatchBackground`.
 
 ## Benchmarks
 
@@ -58,8 +85,8 @@ Run it yourself with `npm run bench`, which needs Google Chrome. The code is in
 
 ## Not done yet
 
-Search, screen reader output, a scrollbar, the kitty keyboard protocol, inline
-images, and testing in Safari, Firefox and on phones.
+Screen reader output, inline images, and testing in Safari, Firefox and on
+phones.
 
 ## Development
 

@@ -1,7 +1,10 @@
 import { Emitter, type Disposable } from './emitter';
 import { HeadlessTerminal, parseColor, type TerminalOptions } from './headless';
-import { encodeKey } from './keyboard';
-import { Renderer, type Hover, type Style } from './renderer';
+import type { Frame, Info } from './core';
+import { encodeKey, encodeKittyKey, KeyEvent, type KittyContext } from './keyboard';
+import { Renderer, type Hover, type Mark, type Style } from './renderer';
+import { Scrollbar } from './scrollbar';
+import { SearchText } from './search';
 
 const URL_PATTERN = /\bhttps?:\/\/[^\s"'<>`{}|\\^│]+/g;
 const isMac = () => /Mac|iP(hone|ad|od)/.test(globalThis.navigator?.platform ?? '');
@@ -22,6 +25,9 @@ export class Terminal extends HeadlessTerminal {
   private lastCursor = -1;
   private hover: (Hover & { uri: string }) | undefined;
   private touched = new Set<number>();
+  private marks: Mark[][] = [];
+  private markedPattern: RegExp | undefined;
+  private scrollbar: Scrollbar | undefined;
   private wheelRemainder = 0;
   private lastMouseCell = '';
   private cleanup: (() => void)[] = [];
@@ -50,7 +56,8 @@ export class Terminal extends HeadlessTerminal {
     const preedit = doc.createElement('div');
     preedit.style.cssText = 'position:absolute;display:none;white-space:pre;text-decoration:underline;z-index:1;pointer-events:none';
     this.renderer = new Renderer(doc, this.style());
-    root.append(this.renderer.canvas, area, preedit);
+    this.scrollbar = new Scrollbar(root, line => this.scrollLines(line - this.buffer.active.viewportY));
+    root.append(this.renderer.canvas, area, preedit, this.scrollbar.element);
     parent.append(root);
     this.element = root;
     this.textarea = area;
@@ -71,7 +78,8 @@ export class Terminal extends HeadlessTerminal {
     const o = this.options;
     return {
       fontFamily: o.fontFamily, fontSize: o.fontSize, lineHeight: o.lineHeight, fontWeight: o.fontWeight, fontWeightBold: o.fontWeightBold,
-      selectionBackground: o.theme.selectionBackground ?? '#4d6a94', selectionForeground: o.theme.selectionForeground, cursorAccent: o.theme.cursorAccent,
+      selectionBackground: o.theme.selectionBackground ?? '#4d6a94', selectionForeground: o.theme.selectionForeground,
+      searchMatchBackground: o.theme.searchMatchBackground ?? 'rgba(255, 200, 0, 0.4)', cursorAccent: o.theme.cursorAccent,
     };
   }
 
@@ -82,6 +90,8 @@ export class Terminal extends HeadlessTerminal {
     this.core.setCellSize(Math.round(renderer.cellWidth), Math.round(renderer.cellHeight));
     const background = parseColor(this.options.theme.background, '#000000');
     element.style.backgroundColor = '#' + background.toString(16).padStart(6, '0');
+    const foreground = parseColor(this.options.theme.foreground, '#ffffff').toString(16).padStart(6, '0');
+    this.scrollbar?.setStyle(this.options.scrollbar, this.options.theme.scrollbarSliderBackground ?? `#${foreground}80`);
     if (this.options.autoFit) this.fit();
     this.refresh();
   }
@@ -146,8 +156,10 @@ export class Terminal extends HeadlessTerminal {
     if (visible) touched.add(y);
     this.lastCursor = visible ? y : -1;
     const frame = core.render(cols, rows);
-    renderer.paint(frame, info, cols, rows, { visible, focused: this.focused, x: info.cursorX, y }, this.hover, touched, (x, row) => core.cellText(x, row));
+    this.updateMarks(frame, info);
+    renderer.paint(frame, info, cols, rows, { visible, focused: this.focused, x: info.cursorX, y }, this.hover, this.marks, touched, (x, row) => core.cellText(x, row));
     touched.clear();
+    this.scrollbar?.update(info.history, info.history - info.displayOffset, rows, rows * renderer.cellHeight);
     const { textarea } = this;
     if (textarea) {
       // Keep the IME candidate window next to the cursor.
@@ -155,6 +167,25 @@ export class Terminal extends HeadlessTerminal {
       textarea.style.top = `${Math.min(y, rows - 1) * renderer.cellHeight}px`;
     }
     this.renderEmitter.fire({ start: 0, end: rows - 1 });
+  }
+
+  /** Find the search matches in view again, since output and scrolling move them. */
+  private updateMarks(frame: Frame, info: Info): void {
+    const { core, rows, searchPattern: pattern, marks: old } = this;
+    if (pattern === this.markedPattern && (!pattern || !frame.dirtyRows)) return;
+    this.markedPattern = pattern;
+    const marks: Mark[][] = Array.from({ length: rows }, () => []);
+    if (pattern) {
+      const top = info.history - info.displayOffset;
+      let first = top, end = top + rows;
+      while (first > 0 && core.rowWraps(first - 1)) first--;
+      while (core.rowWraps(end - 1)) end++;
+      const text = new SearchText(core, first, end - first);
+      for (const match of text.matches(pattern)) for (const { row, from, to } of text.cells(match)) marks[row - top]?.push({ from, to });
+    }
+    const key = (row: Mark[] | undefined) => (row ?? []).map(m => `${m.from}-${m.to}`).join();
+    marks.forEach((row, y) => { if (key(row) !== key(old[y])) this.touched.add(y); });
+    this.marks = marks;
   }
 
   private updateBlink(): void {
@@ -180,21 +211,34 @@ export class Terminal extends HeadlessTerminal {
 
   private bindKeyboard(area: HTMLTextAreaElement): void {
     let handledDelete = false;
+    // Keys whose press reached the terminal, so that only their release is reported.
+    const pressed = new Set<string>();
     this.listen(area, 'keydown', e => {
       if (this.keyHandler?.(e) === false) return;
       if (e.isComposing || e.keyCode === 229) return;
       // Handled keys stop here, so page shortcuts do not fire as well.
       if (this.shortcut(e)) { e.preventDefault(); e.stopPropagation(); return; }
-      const mac = isMac();
-      const data = encodeKey(e, this.core.mode('appCursor'), !mac || this.options.macOptionIsMeta);
+      const data = this.encode(e, e.repeat ? KeyEvent.Repeat : KeyEvent.Press);
+      if (e.code && e.key !== 'Dead' && (data !== undefined || !e.metaKey)) pressed.add(e.code);
       if (data === undefined) return;
+      if (/^(Shift|Control|Alt|AltGraph|Meta|CapsLock|NumLock|ScrollLock)$/.test(e.key)) {
+        // Not typing, so keep the selection and the scroll position.
+        if (!this.options.disableStdin) this.dataEmitter.fire(data);
+        return;
+      }
       handledDelete = true;
       e.preventDefault();
       e.stopPropagation();
       this.keyEmitter.fire({ key: data, domEvent: e });
       this.type(data);
     });
-    this.listen(area, 'keyup', e => { handledDelete = false; this.keyHandler?.(e); });
+    this.listen(area, 'keyup', e => {
+      handledDelete = false;
+      const known = pressed.delete(e.code);
+      if (this.keyHandler?.(e) === false || !known || this.options.disableStdin) return;
+      const data = this.encode(e, KeyEvent.Release);
+      if (data !== undefined) this.dataEmitter.fire(data);
+    });
     this.listen(area, 'beforeinput', e => {
       // Mobile keyboards report Backspace only here, not as a key press.
       if (!this.composing && !handledDelete && (e as InputEvent).inputType === 'deleteContentBackward') { e.preventDefault(); this.type('\x7f'); }
@@ -224,12 +268,23 @@ export class Terminal extends HeadlessTerminal {
     const focus = (on: boolean) => {
       this.focused = on;
       this.updateBlink();
-      if (!on) clearInterval(this.blinkTimer);
+      if (!on) { clearInterval(this.blinkTimer); pressed.clear(); }
       if (this.core.mode('focusEvents')) this.dataEmitter.fire(on ? '\x1b[I' : '\x1b[O');
       this.refresh();
     };
     this.listen(area, 'focus', () => focus(true));
     this.listen(area, 'blur', () => focus(false));
+  }
+
+  private encode(e: KeyboardEvent, type: KittyContext['type']): string | undefined {
+    const mac = isMac(), altIsMeta = !mac || this.options.macOptionIsMeta, appCursor = this.core.mode('appCursor');
+    const flags = this.core.keyboardFlags();
+    if (!flags) return type === KeyEvent.Release ? undefined : encodeKey(e, appCursor, altIsMeta);
+    return encodeKittyKey(e, {
+      flags, type, appCursor, altIsMeta, mac,
+      // Firefox on macOS reports Option as AltGraph.
+      altGraph: !mac && e.getModifierState('AltGraph'), capsLock: e.getModifierState('CapsLock'), numLock: e.getModifierState('NumLock'),
+    });
   }
 
   private flush(area: HTMLTextAreaElement): void {

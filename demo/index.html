@@ -7,15 +7,17 @@
 <style>
   body { margin: 0; height: 100vh; display: grid; grid-template: auto 1fr / 1fr 1fr; gap: 8px; padding: 8px; box-sizing: border-box; background: #0d1117; color: #d1d9e0; font: 13px system-ui; }
   h2 { margin: 0; font-size: 13px; }
-  .pane { min-width: 0; min-height: 0; overflow: hidden; background: #161b22; }
+  .pane { min-width: 0; min-height: 0; position: relative; overflow: hidden; background: #161b22; }
+  #search { position: absolute; z-index: 3; top: 8px; right: 16px; padding: 6px; border-radius: 6px; background: #30363d; }
+  #search input { width: 180px; }
 </style>
 <h2>termen</h2><h2>xterm.js (same session)</h2>
-<div class="pane" id="a"></div><div class="pane" id="b"></div>
+<div class="pane" id="a"><form id="search" hidden><input aria-label="Search" placeholder="Search"> <output></output></form></div><div class="pane" id="b"></div>
 <script src="/termen/termen.global.js"></script>
 <script src="/xterm/lib/xterm.js"></script>
 <script>
   const options = { cursorBlink: true, fontFamily: 'Menlo, monospace', fontSize: 12, theme: { background: '#161b22', foreground: '#d1d9e0' } };
-  const a = new Termen.Terminal({ ...options, autoFit: true });
+  const a = new Termen.Terminal({ ...options, autoFit: true, kittyKeyboard: true });
   const b = new Terminal(options);
   const socket = new WebSocket(`ws://${location.host}/${location.search}`);
   const send = message => { if (socket.readyState === 1) socket.send(JSON.stringify(message)); };
@@ -28,5 +30,20 @@
   socket.onopen = () => send({ size: { cols: a.cols, rows: a.rows } });
   socket.onmessage = event => { a.write(event.data); b.write(event.data); };
   a.focus();
+
+  // Cmd+F, or Ctrl+Shift+F elsewhere. Enter finds the previous match, Shift+Enter the next.
+  const search = document.querySelector('#search'), query = search.querySelector('input');
+  const show = result => { search.querySelector('output').textContent = result ? `${result.index + 1}/${result.count}` : query.value && 'none'; };
+  const close = () => { search.hidden = true; a.clearSearch(); a.focus(); };
+  const isFind = e => e.code === 'KeyF' && (e.metaKey || (e.ctrlKey && e.shiftKey));
+  a.attachCustomKeyEventHandler(e => !isFind(e));
+  document.addEventListener('keydown', e => { if (isFind(e)) { e.preventDefault(); search.hidden = false; query.select(); } });
+  query.addEventListener('input', () => show(a.findPrevious(query.value, { incremental: true })));
+  query.addEventListener('keydown', e => {
+    if (e.key === 'Escape') close();
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    show(e.shiftKey ? a.findNext(query.value) : a.findPrevious(query.value));
+  });
 </script>
 </html>
