@@ -142,3 +142,54 @@ test('matches xterm.js on common programs\' output', async () => {
     assert.equal(ours.buffer.active.cursorY, theirs.buffer.active.cursorY, name);
   }
 });
+
+test('finds matches in both directions and wraps around', () => {
+  const t = new HeadlessTerminal({ cols: 20, rows: 3 });
+  for (let i = 0; i < 20; i++) t.write(`${i} ${i % 5 ? 'ok' : 'Error'}\r\n`);
+  assert.deepEqual(t.findPrevious('error'), { index: 3, count: 4 });
+  assert.equal(t.getSelection(), 'Error');
+  const { viewportY } = t.buffer.active;
+  assert.ok(viewportY <= 15 && viewportY + 3 > 15, 'scrolls to the match');
+  assert.equal(t.findPrevious('error').index, 2);
+  assert.equal(t.findNext('error').index, 3);
+  assert.equal(t.findNext('error').index, 0);
+  assert.equal(t.findPrevious('error').index, 3);
+  assert.equal(t.findNext('nothing'), undefined);
+  assert.equal(t.hasSelection(), false);
+});
+
+test('search options', () => {
+  const t = new HeadlessTerminal({ cols: 40, rows: 3 });
+  t.write('cat concat Cat a.c abc');
+  const count = (query, options) => t.findNext(query, options)?.count;
+  assert.equal(count('cat'), 3);
+  assert.equal(count('cat', { caseSensitive: true }), 2);
+  assert.equal(count('cat', { wholeWord: true }), 2);
+  assert.equal(count('a.c'), 1);
+  assert.equal(count('a.c', { regex: true }), 2);
+  assert.equal(count('^cat', { regex: true }), 1);
+  for (const query of ['(', ')', 'a)|(b', 'x*', '']) assert.equal(count(query, { regex: true, wholeWord: true }), undefined, query);
+  t.clearSelection();
+  assert.equal(t.findNext('c', { incremental: true }).index, 0);
+  assert.equal(t.findNext('co', { incremental: true }).index, 0);
+  assert.equal(t.getSelection(), 'co');
+  assert.equal(t.findNext('con', { incremental: true }).index, 0);
+  assert.equal(t.getSelection(), 'con');
+});
+
+test('search crosses wrapped rows and counts wide characters', () => {
+  const t = new HeadlessTerminal({ cols: 8, rows: 4 });
+  t.write('你好 e\u0301 needle\r\nneed\r\nle 😀x');
+  assert.equal(t.findNext('needle').count, 1, 'wrapped rows join, separate lines do not');
+  assert.equal(t.getSelection(), 'needle');
+  for (const query of ['好', 'e\u0301', '😀', 'x']) {
+    assert.ok(t.findNext(query), query);
+    assert.equal(t.getSelection(), query);
+  }
+});
+
+test('the kitty keyboard protocol is opt-in', () => {
+  const ask = options => { const t = new HeadlessTerminal(options); let sent = ''; t.onData(v => { sent += v; }); t.write('\x1b[>5u\x1b[?u'); return sent; };
+  assert.equal(ask({}), '');
+  assert.equal(ask({ kittyKeyboard: true }), '\x1b[?5u');
+});

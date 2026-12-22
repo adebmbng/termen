@@ -103,6 +103,8 @@ pub struct Terminal {
     input: Vec<u8>,
     events: Vec<u8>,
     text: Vec<u8>,
+    /// Numbers returned next to, or instead of, `text`.
+    units: Vec<u32>,
     frame: Vec<u32>,
     dirty: Vec<u8>,
     info: [u32; 8],
@@ -157,6 +159,7 @@ impl Terminal {
             input: Vec::new(),
             events: Vec::new(),
             text: Vec::new(),
+            units: Vec::new(),
             frame: Vec::new(),
             dirty: Vec::new(),
             info: [0; 8],
@@ -337,6 +340,45 @@ impl Terminal {
         Some(text)
     }
 
+    fn wraps(&self, index: usize) -> bool {
+        let last = Column(self.term.columns() - 1);
+        self.line(index).is_some_and(|l| self.term.grid()[l][last].flags.contains(Flags::WRAPLINE))
+    }
+
+    /// Text of up to `count` rows for searching. Wrapped rows run together and
+    /// other rows end in a newline. `units` gets the UTF-16 length of each row.
+    fn scan(&mut self, start: usize, count: usize) -> String {
+        let mut text = String::new();
+        self.units.clear();
+        for index in start..start.saturating_add(count) {
+            let wraps = self.wraps(index);
+            let Some(mut row) = self.row_text(index, !wraps) else { break };
+            if !wraps {
+                row.push('\n');
+            }
+            self.units.push(row.encode_utf16().count() as u32);
+            text.push_str(&row);
+        }
+        text
+    }
+
+    /// First and last column (in the high half) behind each UTF-16 unit of a row.
+    fn row_columns(&mut self, index: usize) {
+        self.units.clear();
+        let Some(line) = self.line(index) else { return };
+        let row = &self.term.grid()[line];
+        for x in 0..self.term.columns() {
+            let cell = &row[Column(x)];
+            if cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
+                continue;
+            }
+            let last = x + cell.flags.contains(Flags::WIDE_CHAR) as usize;
+            let chars = std::iter::once(cell.c).chain(cell.zerowidth().into_iter().flatten().copied());
+            let units = chars.map(char::len_utf16).sum();
+            self.units.extend(std::iter::repeat_n((x | last << 16) as u32, units));
+        }
+    }
+
     fn view_point(&self, x: usize, y: usize) -> Point {
         let y = y.min(self.term.screen_lines() - 1);
         let x = x.min(self.term.columns() - 1);
@@ -423,10 +465,15 @@ export! {
         t.set_text(text)
     }
     fn tm_row_wraps(t, index: u32) -> u32 {
-        let last = Column(t.term.columns() - 1);
-        t.line(index as usize)
-            .is_some_and(|l| t.term.grid()[l][last].flags.contains(Flags::WRAPLINE)) as u32
+        t.wraps(index as usize) as u32
     }
+    fn tm_units(t) -> *const u32 { t.units.as_ptr() }
+    fn tm_units_len(t) -> u32 { t.units.len() as u32 }
+    fn tm_scan(t, start: u32, count: u32) -> u32 {
+        let text = t.scan(start as usize, count as usize);
+        t.set_text(Some(text))
+    }
+    fn tm_row_columns(t, index: u32) { t.row_columns(index as usize) }
     fn tm_cell_text(t, x: u32, y: u32) -> u32 {
         let cell = &t.term.grid()[t.view_point(x as usize, y as usize)];
         let text = std::iter::once(cell.c).chain(cell.zerowidth().into_iter().flatten().copied());
@@ -463,6 +510,25 @@ export! {
         s.update(end, Side::Right);
         t.term.selection = Some(s);
     }
+    // Select between two cells given by buffer line and column, both included.
+    fn tm_select_range(t, from: u32, from_x: u32, to: u32, to_x: u32) {
+        if let (Some(a), Some(b)) = (t.line(from as usize), t.line(to as usize)) {
+            let last = t.term.columns() - 1;
+            let start = Point::new(a, Column((from_x as usize).min(last)));
+            let end = Point::new(b, Column((to_x as usize).min(last)));
+            let mut s = Selection::new(SelectionType::Simple, start, Side::Left);
+            s.update(end, Side::Right);
+            t.term.selection = Some(s);
+        }
+    }
+    // Put the buffer line and column where the selection starts in `units`.
+    fn tm_selection_start(t) {
+        t.units.clear();
+        if let Some(r) = t.term.selection.as_ref().and_then(|s| s.to_range(&t.term)) {
+            let line = r.start.line.0 + t.term.grid().history_size() as i32;
+            t.units.extend([line as u32, r.start.column.0 as u32]);
+        }
+    }
     fn tm_select_clear(t) { t.term.selection = None }
     fn tm_selection_text(t) -> u32 {
         let text = t.term.selection_to_string();
@@ -472,7 +538,8 @@ export! {
         if let Some(slot) = t.palette.get_mut(index as usize) { *slot = color }
     }
     fn tm_set_cell_px(t, width: u32, height: u32) { t.cell_px = (width as u16, height as u16) }
-    fn tm_set_options(t, scrollback: u32, shape: u32, blink: u32, bold_is_bright: u32) {
+    fn tm_set_options(t, scrollback: u32, shape: u32, blink: u32, bold_is_bright: u32, kitty: u32) {
+        t.config.kitty_keyboard = kitty != 0;
         t.bold_is_bright = bold_is_bright != 0;
         t.config.scrolling_history = scrollback as usize;
         t.config.default_cursor_style = CursorStyle {
@@ -506,6 +573,11 @@ pub extern "C" fn tm_mode_bit(which: u32) -> u32 {
         11 => TermMode::INSERT,
         12 => TermMode::ORIGIN,
         13 => TermMode::LINE_WRAP,
+        14 => TermMode::DISAMBIGUATE_ESC_CODES,
+        15 => TermMode::REPORT_EVENT_TYPES,
+        16 => TermMode::REPORT_ALTERNATE_KEYS,
+        17 => TermMode::REPORT_ALL_KEYS_AS_ESC,
+        18 => TermMode::REPORT_ASSOCIATED_TEXT,
         _ => TermMode::empty(),
     }
     .bits()
@@ -564,6 +636,30 @@ mod tests {
         assert_eq!(t.row_text(0, true).unwrap(), "abcde");
         t.term.resize(Size { cols: 10, rows: 3 });
         assert_eq!(t.row_text(0, true).unwrap(), "abcdefghij");
+    }
+
+    #[test]
+    fn scan_joins_wrapped_rows_and_maps_columns() {
+        let mut t = term(4, 3);
+        t.write("ab你cd\r\ne\u{301}😀".as_bytes());
+        assert_eq!(t.scan(0, 10), "ab你cd\ne\u{301}😀\n");
+        assert_eq!(t.units, [3, 3, 5]);
+        t.row_columns(0);
+        assert_eq!(t.units, [0, 1 | 1 << 16, 2 | 3 << 16]);
+        t.row_columns(2);
+        assert_eq!(t.units, [0, 0, 1 | 2 << 16, 1 | 2 << 16, 3 | 3 << 16]);
+    }
+
+    #[test]
+    fn keyboard_modes_survive_overflow_and_report_what_was_set() {
+        let mut t = term(10, 2);
+        t.config.kitty_keyboard = true;
+        t.term.set_options(t.config.clone());
+        t.write(&b"\x1b[>1u".repeat(5000));
+        t.write(b"\x1b[<9999u\x1b[=1u\x1b[=2;2u\x1b[?u\x1b[>5u\x1b[?u\x1b[<u\x1b[?u");
+        let events = String::from_utf8_lossy(&t.events).into_owned();
+        let replies: Vec<_> = events.split("\x1b[?").skip(1).map(|r| &r[..1]).collect();
+        assert_eq!(replies, ["3", "5", "3"]);
     }
 
     #[test]

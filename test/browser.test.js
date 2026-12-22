@@ -143,3 +143,76 @@ test('font size changes apply at runtime, and dispose cleans up', async () => {
   await frame();
   assert.equal(await page.locator('.termen').count(), 0);
 });
+
+test('kitty keyboard: tells keys apart and reports releases of keys it saw', async () => {
+  await page.evaluate(() => { term.options.kittyKeyboard = true; });
+  await page.keyboard.press('Shift+Enter');
+  assert.equal(await sent(), '\r', 'nothing changes until a program asks');
+  await page.evaluate(() => term.write('\x1b[>1u'));
+  await page.keyboard.press('Shift+Enter');
+  await page.keyboard.type('hé');
+  assert.equal(await sent(), '\x1b[13;2uhé');
+  await page.evaluate(() => term.write('\x1b[=3u'));
+  await page.keyboard.press('a');
+  assert.equal(await sent(), 'a\x1b[97;1:3u');
+  await page.keyboard.down('b');
+  await page.evaluate(() => { term.blur(); term.focus(); sent = ''; });
+  await page.keyboard.up('b');
+  assert.equal(await sent(), '');
+});
+
+test('kitty keyboard: modifier keys keep the selection', async () => {
+  await page.evaluate(() => { term.options.kittyKeyboard = true; term.write('text\x1b[>8u'); term.selectAll(); });
+  await page.keyboard.press('Shift');
+  assert.equal(await sent(), '\x1b[57441;2u');
+  assert.equal(await page.evaluate(() => term.hasSelection()), true);
+});
+
+/** Background colour of a cell, read from its top left corner. */
+const background = (x, y) => page.evaluate(([x, y]) => {
+  const c = document.querySelector('.termen canvas');
+  return c.getContext('2d').getImageData(x * c.width / term.cols + 1, y * c.height / term.rows, 1, 1).data.join();
+}, [x, y]);
+
+test('highlights matches, follows output, and clears', async () => {
+  await page.evaluate(() => { term.write('foo bar foo\r\n'); term.findNext('foo'); });
+  await frame();
+  const plain = await background(5, 0), current = await background(0, 0), match = await background(8, 0);
+  assert.equal(new Set([plain, current, match]).size, 3);
+  await page.evaluate(() => term.write('a foo'));
+  await frame();
+  assert.deepEqual([await background(0, 1), await background(2, 1)], [plain, match]);
+  await page.evaluate(() => term.write('\x1b[H\x1b[L'));
+  await frame();
+  assert.deepEqual([await background(8, 0), await background(8, 1)], [plain, match]);
+  await page.evaluate(() => term.clearSearch());
+  await frame();
+  assert.deepEqual([await background(8, 1), await background(2, 2)], [plain, plain]);
+});
+
+test('the scrollbar shows when needed and drags', async () => {
+  const thumb = page.locator('.termen-scrollbar');
+  const shown = () => thumb.evaluate(e => e.style.opacity === '1');
+  await page.mouse.move(795, 200);
+  assert.equal(await shown(), false, 'nothing to scroll');
+  await page.mouse.move(100, 200);
+  await page.evaluate(() => { for (let i = 0; i < 300; i++) term.writeln(String(i)); });
+  await frame();
+  assert.equal(await shown(), false);
+  await page.mouse.move(795, 200);
+  assert.equal(await shown(), true);
+  const box = await thumb.boundingBox();
+  assert.ok(box.y > 300 && box.y + box.height <= 400);
+  const x = box.x + 4, y = box.y + 5;
+  await page.mouse.move(x, y); await page.mouse.down(); await page.mouse.move(x - 50, 100, { steps: 3 });
+  await frame();
+  const middle = await page.evaluate(() => term.buffer.active.viewportY / term.buffer.active.baseY);
+  assert.ok(middle > 0.1 && middle < 0.5, String(middle));
+  await page.mouse.move(x, -50); await page.mouse.up();
+  await frame();
+  assert.equal(await page.evaluate(() => term.buffer.active.viewportY), 0);
+  assert.equal(await shown(), true, 'stays while scrolled back');
+  assert.equal(await page.evaluate(() => term.hasSelection() || document.activeElement !== term.textarea), false);
+  await page.evaluate(() => { term.options.scrollbar = false; });
+  assert.equal(await shown(), false);
+});

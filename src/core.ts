@@ -15,8 +15,10 @@ export const Color = { Foreground: 256, Background: 257, Cursor: 258 } as const;
 const MODES = [
   'showCursor', 'appCursor', 'appKeypad', 'mouseClick', 'mouseDrag', 'mouseMotion', 'sgrMouse',
   'bracketedPaste', 'focusEvents', 'altScreen', 'alternateScroll', 'insert', 'origin', 'wraparound',
+  'kittyDisambiguate', 'kittyEvents', 'kittyAlternates', 'kittyAllKeys', 'kittyText',
 ] as const;
 export type Mode = (typeof MODES)[number];
+const KITTY_MODES = MODES.slice(-5);
 
 export interface CoreEvents {
   data(text: string): void;
@@ -149,8 +151,27 @@ export class Core {
   }
 
   mode(name: Mode, modes = this.info().modes): boolean { return (modes & modeBits![name]) !== 0; }
+  /** Flags of the kitty keyboard protocol, as the protocol numbers them. */
+  keyboardFlags(): number {
+    const { modes } = this.info();
+    return KITTY_MODES.reduce((flags, name, i) => flags | (this.mode(name, modes) ? 1 << i : 0), 0);
+  }
   rowText(index: number, trim: boolean): string | undefined { return this.text(this.call('tm_row_text', index, trim ? 1 : 0)); }
   rowWraps(index: number): boolean { return this.call('tm_row_wraps', index) !== 0; }
+  private units(): Uint32Array {
+    const at = this.call('tm_units'), length = this.call('tm_units_len');
+    return new Uint32Array(this.wasm.memory.buffer, at, length).slice();
+  }
+  /**
+   * Text of some rows. Wrapped rows run together and other rows end in a newline.
+   * `lengths` holds the length of each row in that text.
+   */
+  scan(start: number, count: number): { text: string; lengths: Uint32Array } {
+    const text = this.text(this.call('tm_scan', start, count))!;
+    return { text, lengths: this.units() };
+  }
+  /** First column, and last column in the high 16 bits, behind each character of a row. */
+  rowColumns(index: number): Uint32Array { this.call('tm_row_columns', index); return this.units(); }
   cellText(x: number, y: number): string { return this.text(this.call('tm_cell_text', x, y)) ?? ''; }
   cellLink(x: number, y: number): string | undefined { return this.text(this.call('tm_cell_link', x, y)); }
   /** Positive scrolls towards older output. */
@@ -160,12 +181,19 @@ export class Core {
   selectStart(x: number, y: number, right: boolean, kind: number): void { this.call('tm_select_start', x, y, right ? 1 : 0, kind); }
   selectUpdate(x: number, y: number, right: boolean): void { this.call('tm_select_update', x, y, right ? 1 : 0); }
   selectAll(): void { this.call('tm_select_all'); }
+  /** Both ends are buffer lines and columns, and included. */
+  selectRange(from: number, fromX: number, to: number, toX: number): void { this.call('tm_select_range', from, fromX, to, toX); }
+  selectionStart(): { row: number; x: number } | undefined {
+    this.call('tm_selection_start');
+    const [row, x] = this.units();
+    return row === undefined ? undefined : { row, x };
+  }
   selectClear(): void { this.call('tm_select_clear'); }
   selectionText(): string { return this.text(this.call('tm_selection_text')) ?? ''; }
   setColor(index: number, rgb: number): void { this.call('tm_set_color', index, rgb); }
   setCellSize(width: number, height: number): void { this.call('tm_set_cell_px', width, height); }
-  setOptions(scrollback: number, shape: number, blink: boolean, boldIsBright: boolean): void {
-    this.call('tm_set_options', scrollback, shape, blink ? 1 : 0, boldIsBright ? 1 : 0);
+  setOptions(scrollback: number, shape: number, blink: boolean, boldIsBright: boolean, kittyKeyboard: boolean): void {
+    this.call('tm_set_options', scrollback, shape, blink ? 1 : 0, boldIsBright ? 1 : 0, kittyKeyboard ? 1 : 0);
   }
 
   dispose(): void {
