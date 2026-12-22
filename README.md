@@ -8,11 +8,11 @@ Indonesian *temen*, "friend".
 > Alpha: usable, but the API may change between releases.
 
 ```sh
-npm install termen
+npm install @adebmbng/termen
 ```
 
 ```js
-import { Terminal } from 'termen';
+import { Terminal } from '@adebmbng/termen';
 
 const term = new Terminal({ autoFit: true, fontSize: 13 });
 term.open(document.querySelector('#terminal'));
