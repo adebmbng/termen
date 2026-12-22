@@ -58,6 +58,13 @@ test('sends typed keys', async () => {
   assert.equal(await sent(), '\x1bOA');
 });
 
+test('handled keys do not reach page shortcuts', async () => {
+  await page.evaluate(() => { window.leaked = []; document.addEventListener('keydown', e => leaked.push(e.key)); });
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Meta+k');
+  assert.deepEqual(await page.evaluate(() => leaked), ['Meta', 'k']);
+});
+
 test('commits IME text once', async () => {
   const cdp = await page.context().newCDPSession(page);
   await cdp.send('Input.imeSetComposition', { text: 'ni', selectionStart: 2, selectionEnd: 2 });

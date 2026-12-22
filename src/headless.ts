@@ -213,7 +213,13 @@ export class HeadlessTerminal {
 
   /** Drop the scrollback and everything above the prompt line. */
   clear(): void { this.core.clear(); this.refresh(); }
-  reset(): void { this.write('\x1bc'); }
+  reset(): void {
+    if (this.disposed) return;
+    // Otherwise an update its program never finished would swallow the reset.
+    this.core.flushSync();
+    // CAN first abandons a partly received escape sequence.
+    this.write('\x18\x1bc');
+  }
 
   hasSelection(): boolean { return this.getSelection() !== ''; }
   getSelection(): string { return this.core.selectionText(); }

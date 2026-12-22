@@ -71,6 +71,17 @@ test('an unfinished synchronized update is flushed', async () => {
   assert.equal(lines(t)[0], 'hidden');
 });
 
+test('reset works in the middle of an update or a sequence', () => {
+  for (const partial of ['\x1b[?2026hstuck', '\x1b]0;title', '\x1b[3']) {
+    const t = new HeadlessTerminal({ cols: 10, rows: 2 });
+    for (let i = 0; i < 9; i++) t.writeln('old');
+    t.write(partial);
+    t.reset();
+    t.write('new');
+    assert.deepEqual([...lines(t), t.buffer.active.baseY], ['new', '', 0]);
+  }
+});
+
 test('scrolls through history and stays put while output arrives', () => {
   const t = new HeadlessTerminal({ cols: 10, rows: 2, scrollback: 50 });
   for (let i = 0; i < 20; i++) t.writeln(String(i));

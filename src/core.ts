@@ -93,10 +93,16 @@ export class Core {
     clearTimeout(this.syncTimer);
     if (!this.call('tm_sync_pending')) return;
     this.syncTimer = setTimeout(() => {
-      this.call('tm_sync_flush');
-      this.dispatch();
+      this.flushSync();
       this.onSyncFlush();
     }, 150);
+  }
+
+  /** Apply a held-back synchronized update now. */
+  flushSync(): void {
+    clearTimeout(this.syncTimer);
+    this.call('tm_sync_flush');
+    this.dispatch();
   }
 
   private dispatch(): void {

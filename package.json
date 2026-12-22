@@ -1,6 +1,6 @@
 {
   "name": "termen",
-  "version": "0.1.0",
+  "version": "0.1.0-alpha.1",
   "description": "Terminal emulator for the browser and Node, with a Rust core compiled to WebAssembly",
   "license": "MIT",
   "type": "module",
@@ -8,11 +8,21 @@
   "module": "./dist/termen.js",
   "types": "./dist/index.d.ts",
   "exports": {
-    ".": { "types": "./dist/index.d.ts", "import": "./dist/termen.js", "require": "./dist/termen.cjs" },
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/termen.js",
+      "require": "./dist/termen.cjs"
+    },
     "./global": "./dist/termen.global.js",
     "./package.json": "./package.json"
   },
-  "files": ["dist", "LICENSE", "LICENSE-APACHE", "NOTICE", "README.md"],
+  "files": [
+    "dist",
+    "LICENSE",
+    "LICENSE-APACHE",
+    "NOTICE",
+    "README.md"
+  ],
   "sideEffects": false,
   "scripts": {
     "build": "scripts/build-wasm.sh && npm run build:js",

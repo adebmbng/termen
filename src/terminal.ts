@@ -183,12 +183,14 @@ export class Terminal extends HeadlessTerminal {
     this.listen(area, 'keydown', e => {
       if (this.keyHandler?.(e) === false) return;
       if (e.isComposing || e.keyCode === 229) return;
-      if (this.shortcut(e)) { e.preventDefault(); return; }
+      // Handled keys stop here, so page shortcuts do not fire as well.
+      if (this.shortcut(e)) { e.preventDefault(); e.stopPropagation(); return; }
       const mac = isMac();
       const data = encodeKey(e, this.core.mode('appCursor'), !mac || this.options.macOptionIsMeta);
       if (data === undefined) return;
       handledDelete = true;
       e.preventDefault();
+      e.stopPropagation();
       this.keyEmitter.fire({ key: data, domEvent: e });
       this.type(data);
     });
