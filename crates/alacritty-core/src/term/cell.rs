@@ -97,6 +97,39 @@ impl HyperlinkInner {
     }
 }
 
+/// A picture shown at some place in the grid. Each cell it covers holds a
+/// [`Tile`], so it moves, scrolls and is erased like text, and is freed with the
+/// last of its cells.
+#[derive(Debug)]
+pub struct Placement {
+    /// Unique among all placements.
+    pub serial: u32,
+    /// Picture that is shown; the strong count tells whether it is in use.
+    pub image: Arc<u32>,
+    /// Placement ID chosen by the program, or 0.
+    pub id: u32,
+    /// Left, top, width and height of the part shown, as fractions of the picture.
+    pub source: [f32; 4],
+    /// Where that part goes: left, top, width and height in cells.
+    pub dest: [f32; 4],
+}
+
+/// The part of a picture in one cell, counted from its top left cell.
+#[derive(Debug, Clone)]
+pub struct Tile {
+    pub placement: Arc<Placement>,
+    pub x: u16,
+    pub y: u16,
+}
+
+impl PartialEq for Tile {
+    fn eq(&self, other: &Self) -> bool {
+        self.placement.serial == other.placement.serial && (self.x, self.y) == (other.x, other.y)
+    }
+}
+
+impl Eq for Tile {}
+
 /// Trait for determining if a reset should be performed.
 pub trait ResetDiscriminant<T> {
     /// Value based on which equality for the reset will be determined.
@@ -126,6 +159,7 @@ pub struct CellExtra {
     zerowidth: Vec<char>,
     underline_color: Option<Color>,
     hyperlink: Option<Hyperlink>,
+    image: Option<Tile>,
 }
 
 /// Content and attributes of a single cell in the terminal grid.
@@ -219,6 +253,18 @@ impl Cell {
     pub fn hyperlink(&self) -> Option<Hyperlink> {
         self.extra.as_ref()?.hyperlink.clone()
     }
+
+    /// Replace the content with part of a picture, keeping the background.
+    pub fn set_image(&mut self, tile: Tile) {
+        let extra = CellExtra { image: Some(tile), ..CellExtra::default() };
+        *self = Cell { bg: self.bg, extra: Some(Arc::new(extra)), ..Cell::default() };
+    }
+
+    /// Part of a picture shown in this cell.
+    #[inline]
+    pub fn image(&self) -> Option<&Tile> {
+        self.extra.as_ref()?.image.as_ref()
+    }
 }
 
 impl GridCell for Cell {
@@ -235,7 +281,10 @@ impl GridCell for Cell {
                     | Flags::WIDE_CHAR_SPACER
                     | Flags::LEADING_WIDE_CHAR_SPACER,
             )
-            && self.extra.as_ref().map(|extra| extra.zerowidth.is_empty()) != Some(false)
+            && self
+                .extra
+                .as_ref()
+                .is_none_or(|extra| extra.zerowidth.is_empty() && extra.image.is_none())
     }
 
     #[inline]

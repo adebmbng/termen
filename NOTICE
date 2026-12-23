@@ -7,3 +7,5 @@ It includes a modified copy of alacritty_terminal 0.26.0
 - turning origin mode off (CSI ? 6 l) moves the cursor home, as xterm does
 - the kitty keyboard mode stack drops its own oldest entry when full, and
   CSI = u changes the current entry, as kitty does
+- cells can hold part of a picture, with functions to place and remove pictures;
+  narrowing the terminal cuts them

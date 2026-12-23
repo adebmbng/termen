@@ -1,4 +1,5 @@
-import { CELL_WORDS, Flag, type Frame, type Info } from './core';
+import { CELL_WORDS, Flag, type Frame, type Info, type Placement } from './core';
+import type { Picture } from './images';
 
 export interface Style {
   fontFamily: string; fontSize: number; lineHeight: number;
@@ -9,6 +10,13 @@ export interface Cursor { visible: boolean; focused: boolean; x: number; y: numb
 export interface Hover { y: number; from: number; to: number }
 /** Highlighted cells of a row; `to` is the last column. */
 export interface Mark { from: number; to: number }
+/** Look up what does not fit in the frame, by column and row. */
+export interface Lookup {
+  text(x: number, y: number): string;
+  placement(x: number, y: number): Placement | undefined;
+  /** Undefined while the picture is being decoded, or if that failed. */
+  picture(id: number): Picture | undefined;
+}
 
 const hexCache = new Map<number, string>();
 function css(rgb: number): string {
@@ -79,7 +87,11 @@ export class Renderer {
     this.all = true;
   }
 
-  get pixelRatio(): number { return this.ratio; }
+  /** Cell size in device pixels. */
+  get deviceCell(): [number, number] { return [this.w, this.h]; }
+
+  /** Repaint every row next time. */
+  invalidate(): void { this.all = true; }
 
   resize(cols: number, rows: number): void {
     const width = cols * this.w, height = rows * this.h;
@@ -92,16 +104,16 @@ export class Renderer {
   }
 
   /** `touched` lists rows whose cursor, hover or highlights changed. */
-  paint(frame: Frame, info: Info, cols: number, rows: number, cursor: Cursor, hover: Hover[] | undefined, marks: Mark[][], touched: Set<number>, cellText: (x: number, y: number) => string): void {
+  paint(frame: Frame, info: Info, cols: number, rows: number, cursor: Cursor, hover: Hover[] | undefined, marks: Mark[][], touched: Set<number>, lookup: Lookup): void {
     this.ctx.textBaseline = 'alphabetic';
     for (let y = 0; y < rows; y++) {
       if (!this.all && !frame.dirty[y] && !touched.has(y)) continue;
-      this.row(frame.cells, info, cols, y, cursor, hover?.find(row => row.y === y), marks[y], cellText);
+      this.row(frame.cells, info, cols, y, cursor, hover?.find(row => row.y === y), marks[y], lookup);
     }
     this.all = false;
   }
 
-  private row(cells: Uint32Array, info: Info, cols: number, y: number, cursor: Cursor, hover: Hover | undefined, marks: Mark[] | undefined, cellText: (x: number, y: number) => string): void {
+  private row(cells: Uint32Array, info: Info, cols: number, y: number, cursor: Cursor, hover: Hover | undefined, marks: Mark[] | undefined, lookup: Lookup): void {
     const { ctx, w, h } = this;
     const top = y * h, start = y * cols * CELL_WORDS;
     ctx.fillStyle = css(info.background);
@@ -152,6 +164,11 @@ export class Renderer {
     for (let x = 0; x < cols; x++) {
       const at = start + x * CELL_WORDS, code = cells[at], flags = cells[at + 3];
       if (flags & Flag.Spacer) continue;
+      if (flags & Flag.Image) {
+        flush();
+        x = this.picture(cells, start, cols, x, y, block, info, lookup);
+        continue;
+      }
       const underlined = hover && x >= hover.from && x < hover.to;
       const lines = flags & (Flag.Underline | Flag.DoubleUnderline | Flag.Undercurl | Flag.Dotted | Flag.Dashed | Flag.Strike | Flag.Link);
       if ((code === 32 || code === 0) && !lines && !underlined && !(flags & Flag.Cluster)) {
@@ -171,7 +188,7 @@ export class Renderer {
       flush();
       ctx.fillStyle = color;
       if (code > 32) {
-        const text = flags & Flag.Cluster ? cellText(x, y) : String.fromCodePoint(code);
+        const text = flags & Flag.Cluster ? lookup.text(x, y) : String.fromCodePoint(code);
         if (code < 0x2500 || code > 0x259f || !this.shape(text, code, x * w, top)) {
           setFont(style, '0px');
           ctx.fillText(text, x * w, top + this.baseline);
@@ -183,6 +200,39 @@ export class Renderer {
     flush();
 
     if (cursor.visible && cursor.y === y && block < 0) this.cursor(info, cursor, top);
+  }
+
+  /** Draw one row of a picture from column `from` on. Returns the last column it covers. */
+  private picture(cells: Uint32Array, start: number, cols: number, from: number, y: number, block: number, info: Info, lookup: Lookup): number {
+    const { ctx, w, h } = this, top = y * h;
+    const first = start + from * CELL_WORDS, serial = cells[first], position = cells[first + 1];
+    const flag = (x: number) => cells[start + x * CELL_WORDS + 3];
+    let end = from + 1;
+    while (end < cols && flag(end) & Flag.Image && cells[start + end * CELL_WORDS] === serial && cells[start + end * CELL_WORDS + 1] === position + end - from) end++;
+    const placement = lookup.placement(from, y), picture = placement && lookup.picture(placement.image);
+    if (picture) {
+      const { width, height } = picture, [sx, sy, sw, sh] = placement.source, [dx, dy, dw, dh] = placement.dest;
+      const left = (from - (position & 0xffff)) * w, up = top - (position >>> 16) * h;
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(from * w, top, (end - from) * w, h);
+      ctx.clip();
+      ctx.imageSmoothingQuality = 'high';
+      // Always draw it whole: smoothing separate parts would leave seams between rows.
+      ctx.drawImage(picture, sx * width, sy * height, sw * width, sh * height,
+        left + Math.round(dx * w), up + Math.round(dy * h), Math.max(1, Math.round(dw * w)), Math.max(1, Math.round(dh * h)));
+      ctx.restore();
+    }
+    for (let x = from; x < end; x++) {
+      if (x === block) { ctx.fillStyle = css(info.cursorColor); ctx.fillRect(x * w, top, w, h); }
+      else if (flag(x) & Flag.Selected) {
+        ctx.globalAlpha = 0.5;
+        ctx.fillStyle = this.style.selectionBackground;
+        ctx.fillRect(x * w, top, w, h);
+        ctx.globalAlpha = 1;
+      }
+    }
+    return end - 1;
   }
 
   private cursor(info: Info, cursor: Cursor, top: number): void {

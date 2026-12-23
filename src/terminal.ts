@@ -1,8 +1,9 @@
 import { Emitter, type Disposable } from './emitter';
 import { HeadlessTerminal, parseColor, type TerminalOptions } from './headless';
-import type { Frame, Info } from './core';
+import type { EncodedImage, Frame, Info } from './core';
+import { ImageStore } from './images';
 import { encodeKey, encodeKittyKey, KeyEvent, type KittyContext } from './keyboard';
-import { Renderer, type Hover, type Mark, type Style } from './renderer';
+import { Renderer, type Hover, type Lookup, type Mark, type Style } from './renderer';
 import { Scrollbar } from './scrollbar';
 import { SearchText } from './search';
 
@@ -31,6 +32,12 @@ export class Terminal extends HeadlessTerminal {
   private marks: Mark[][] = [];
   private markedPattern: RegExp | undefined;
   private scrollbar: Scrollbar | undefined;
+  private readonly images = new ImageStore(() => { this.renderer?.invalidate(); this.refresh(); });
+  private readonly lookup: Lookup = {
+    text: (x, y) => this.core.cellText(x, y),
+    placement: (x, y) => this.core.placement(x, y),
+    picture: id => this.images.get(id),
+  };
   private wheelRemainder = 0;
   private lastMouseCell = '';
   private cleanup: (() => void)[] = [];
@@ -90,7 +97,8 @@ export class Terminal extends HeadlessTerminal {
     const { renderer, element } = this;
     if (!renderer || !element) return;
     renderer.setStyle(this.style());
-    this.core.setCellSize(Math.round(renderer.cellWidth), Math.round(renderer.cellHeight));
+    // Device pixels, so that pictures are sharp and one of their pixels is one on the screen.
+    this.core.setCellSize(...renderer.deviceCell);
     const background = parseColor(this.options.theme.background, '#000000');
     element.style.backgroundColor = '#' + background.toString(16).padStart(6, '0');
     const foreground = parseColor(this.options.theme.foreground, '#ffffff').toString(16).padStart(6, '0');
@@ -143,6 +151,9 @@ export class Terminal extends HeadlessTerminal {
 
   // --- painting ---
 
+  protected override imageAdded(image: EncodedImage): void { this.images.add(image); }
+  protected override imageFreed(id: number): void { this.images.delete(id); }
+
   override refresh(): void {
     if (this.renderer && !this.frameRequest && !this.disposed) this.frameRequest = requestAnimationFrame(() => this.paint());
   }
@@ -160,7 +171,7 @@ export class Terminal extends HeadlessTerminal {
     this.lastCursor = visible ? y : -1;
     const frame = core.render(cols, rows);
     this.updateMarks(frame, info);
-    renderer.paint(frame, info, cols, rows, { visible, focused: this.focused, x: info.cursorX, y }, this.hover?.rows, this.marks, touched, (x, row) => core.cellText(x, row));
+    renderer.paint(frame, info, cols, rows, { visible, focused: this.focused, x: info.cursorX, y }, this.hover?.rows, this.marks, touched, this.lookup);
     touched.clear();
     this.scrollbar?.update(info.history, info.history - info.displayOffset, rows, rows * renderer.cellHeight);
     const { textarea } = this;
@@ -469,6 +480,7 @@ export class Terminal extends HeadlessTerminal {
   override dispose(): void {
     if (this.disposed) return;
     super.dispose();
+    this.images.clear();
     cancelAnimationFrame(this.frameRequest);
     clearInterval(this.blinkTimer);
     for (const undo of this.cleanup) undo();

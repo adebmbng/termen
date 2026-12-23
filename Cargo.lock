@@ -81,6 +81,7 @@ name = "termen-core"
 version = "0.1.0"
 dependencies = [
  "alacritty-core",
+ "memchr",
 ]
 
 [[package]]
