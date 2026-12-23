@@ -73,6 +73,39 @@ test('commits IME text once', async () => {
   assert.equal(await sent(), '你');
 });
 
+test('live composition sends letters at once and follows corrections', async () => {
+  await page.evaluate(() => {
+    term.options.liveComposition = true;
+    window.parts = [];
+    term.onData(data => parts.push(data));
+  });
+  const cdp = await page.context().newCDPSession(page);
+  const compose = text => cdp.send('Input.imeSetComposition', { text, selectionStart: text.length, selectionEnd: text.length });
+  await compose('t'); assert.equal(await sent(), 't');
+  await compose('teh'); assert.equal(await sent(), 'eh');
+  await compose('te'); assert.equal(await sent(), '\x7f');
+  await compose('teh'); await sent();
+  await page.evaluate(() => { parts = []; });
+  await cdp.send('Input.insertText', { text: 'the' });
+  assert.deepEqual(await page.evaluate(() => parts), ['\x7f', '\x7f', 'he']);
+  await sent();
+  await compose('ok'); await cdp.send('Input.insertText', { text: 'ok' }); await cdp.send('Input.insertText', { text: ' ' });
+  assert.equal(await sent(), 'ok ', 'the next word starts afresh');
+  await compose('x'); await compose('');
+  assert.equal(await sent(), 'x\x7f', 'deleting the whole word');
+  await compose('に'); assert.equal(await sent(), '');
+  await cdp.send('Input.insertText', { text: '你' });
+  assert.equal(await sent(), '你');
+});
+
+test('live composition is on by default only on Android', async () => {
+  assert.equal(await page.evaluate(() => term.options.liveComposition), false);
+  const android = await browser.newPage({ userAgent: 'Mozilla/5.0 (Linux; Android 14; K) Chrome/140.0 Mobile Safari/537.36' });
+  await android.addScriptTag({ path: path.join(import.meta.dirname, '../dist/termen.global.js') });
+  assert.equal(await android.evaluate(() => new Termen.Terminal().options.liveComposition), true);
+  await android.close();
+});
+
 test('a custom key handler can take over a key', async () => {
   await page.evaluate(() => term.attachCustomKeyEventHandler(e => !(e.key === 'Enter' && e.shiftKey)));
   await page.keyboard.press('Shift+Enter');

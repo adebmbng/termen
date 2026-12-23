@@ -47,6 +47,13 @@ that they can tell Shift+Enter from Enter, for example. It is off by default.
 Cmd and Super shortcuts stay with the browser, and the unshifted form of symbol
 keys assumes a US layout.
 
+### Android keyboards
+
+Android keyboards compose every word and commit it only at the next space.
+There, termen sends the letters as they are typed, and backspaces when the
+keyboard corrects a word. Chinese, Japanese and Korean text waits until it is
+committed. `liveComposition` turns this on or off.
+
 ### Scrollbar
 
 It lies over the last column while scrolled back, or when the mouse is near the
