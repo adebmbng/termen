@@ -8,6 +8,8 @@ export const Flag = {
   Bold: 1, Italic: 1 << 1, Underline: 1 << 2, Strike: 1 << 3, Wide: 1 << 4, Spacer: 1 << 5,
   Selected: 1 << 6, Link: 1 << 7, Cluster: 1 << 8, DefaultBg: 1 << 9, Undercurl: 1 << 10,
   DoubleUnderline: 1 << 11, Dotted: 1 << 12, Dashed: 1 << 13,
+  /** Part of a picture; see `Core.placement`. */
+  Image: 1 << 14,
 } as const;
 
 export const Color = { Foreground: 256, Background: 257, Cursor: 258 } as const;
@@ -25,7 +27,17 @@ export interface CoreEvents {
   title(text: string): void;
   bell(): void;
   clipboard(text: string): void;
+  image(image: EncodedImage): void;
+  /** Nothing refers to the picture any more. */
+  imageFree(id: number): void;
 }
+
+/** A picture sent by a program. The formats are listed in images.ts. */
+export interface EncodedImage { id: number; width: number; height: number; format: number; data: Uint8Array<ArrayBuffer> }
+
+type Box = [left: number, top: number, width: number, height: number];
+/** `source` is in fractions of the picture, and `dest` in cells from its top left cell. */
+export interface Placement { image: number; source: Box; dest: Box }
 
 export interface Info {
   cursorX: number; cursorY: number; displayOffset: number; history: number; modes: number;
@@ -117,7 +129,15 @@ export class Core {
     for (let at = 0; at < length;) {
       const kind = bytes[at];
       const size = view.getUint32(at + 1, true);
-      const text = decoder.decode(bytes.subarray(at + 5, at + 5 + size));
+      const payload = bytes.subarray(at + 5, at + 5 + size);
+      if (kind === 5 || kind === 6) {
+        const [id, width, height, format] = [0, 4, 8, 12].map(i => i < size ? view.getUint32(at + 5 + i, true) : 0);
+        at += 5 + size;
+        if (kind === 5) this.events.image({ id, width, height, format, data: payload.subarray(16) });
+        else this.events.imageFree(id);
+        continue;
+      }
+      const text = decoder.decode(payload);
       at += 5 + size;
       if (kind === 1) this.events.data(text);
       else if (kind === 2) this.events.title(text);
@@ -174,6 +194,12 @@ export class Core {
   rowColumns(index: number): Uint32Array { this.call('tm_row_columns', index); return this.units(); }
   cellText(x: number, y: number): string { return this.text(this.call('tm_cell_text', x, y)) ?? ''; }
   cellLink(x: number, y: number): string | undefined { return this.text(this.call('tm_cell_link', x, y)); }
+  /** The picture shown in a cell of the view. */
+  placement(x: number, y: number): Placement | undefined {
+    const at = this.call('tm_placement', x, y), { buffer } = this.wasm.memory;
+    const image = new Uint32Array(buffer, at, 1)[0], box = [...new Float32Array(buffer, at + 4, 8)];
+    return image ? { image, source: box.slice(0, 4) as Box, dest: box.slice(4) as Box } : undefined;
+  }
   /** Positive scrolls towards older output. */
   scroll(lines: number): void { this.call('tm_scroll', lines); }
   scrollToBottom(): void { this.call('tm_scroll_bottom'); }
@@ -191,9 +217,10 @@ export class Core {
   selectClear(): void { this.call('tm_select_clear'); }
   selectionText(): string { return this.text(this.call('tm_selection_text')) ?? ''; }
   setColor(index: number, rgb: number): void { this.call('tm_set_color', index, rgb); }
+  /** Pixels per cell, reported to programs and used to size pictures. */
   setCellSize(width: number, height: number): void { this.call('tm_set_cell_px', width, height); }
-  setOptions(scrollback: number, shape: number, blink: boolean, boldIsBright: boolean, kittyKeyboard: boolean): void {
-    this.call('tm_set_options', scrollback, shape, blink ? 1 : 0, boldIsBright ? 1 : 0, kittyKeyboard ? 1 : 0);
+  setOptions(scrollback: number, shape: number, blink: boolean, boldIsBright: boolean, kittyKeyboard: boolean, images: boolean): void {
+    this.call('tm_set_options', scrollback, shape, blink ? 1 : 0, boldIsBright ? 1 : 0, kittyKeyboard ? 1 : 0, images ? 1 : 0);
   }
 
   dispose(): void {

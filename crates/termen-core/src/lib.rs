@@ -4,6 +4,9 @@
 //! a flat frame of resolved cells and a queue of events. One wasm instance is
 //! used per terminal, so a trap or a leak never affects another terminal.
 
+mod graphics;
+mod sixel;
+
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
@@ -36,6 +39,9 @@ const F_UNDERCURL: u32 = 1 << 10;
 const F_DOUBLE_UNDERLINE: u32 = 1 << 11;
 const F_DOTTED: u32 = 1 << 12;
 const F_DASHED: u32 = 1 << 13;
+/// The cell shows part of a picture: its first word is the serial number of the
+/// placement and its second word the column and, in the high half, the row in it.
+const F_IMAGE: u32 = 1 << 14;
 /// The top bits hold a hash of combining characters, so that changing only
 /// those still marks the row as dirty.
 const CLUSTER_HASH_SHIFT: u32 = 16;
@@ -45,6 +51,10 @@ const E_DATA: u8 = 1;
 const E_TITLE: u8 = 2;
 const E_BELL: u8 = 3;
 const E_CLIPBOARD: u8 = 4;
+/// Four `u32`: id, width, height and format, followed by the data.
+const E_IMAGE: u8 = 5;
+/// The id of a picture that is no longer needed.
+const E_IMAGE_FREE: u8 = 6;
 
 const FG: usize = NamedColor::Foreground as usize;
 const BG: usize = NamedColor::Background as usize;
@@ -108,6 +118,9 @@ pub struct Terminal {
     frame: Vec<u32>,
     dirty: Vec<u8>,
     info: [u32; 8],
+    graphics: graphics::Graphics,
+    /// Picture id, then source and destination as `f32`.
+    placement: [u32; 9],
 }
 
 fn rgb(c: Rgb) -> u32 {
@@ -134,9 +147,14 @@ fn dim(fg: u32, bg: u32) -> u32 {
 }
 
 fn push_event(out: &mut Vec<u8>, kind: u8, payload: &str) {
+    push_bytes(out, kind, &[], payload.as_bytes());
+}
+
+fn push_bytes(out: &mut Vec<u8>, kind: u8, head: &[u32], payload: &[u8]) {
     out.push(kind);
-    out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
-    out.extend_from_slice(payload.as_bytes());
+    out.extend_from_slice(&((head.len() * 4 + payload.len()) as u32).to_le_bytes());
+    out.extend(head.iter().flat_map(|n| n.to_le_bytes()));
+    out.extend_from_slice(payload);
 }
 
 impl Terminal {
@@ -163,11 +181,17 @@ impl Terminal {
             frame: Vec::new(),
             dirty: Vec::new(),
             info: [0; 8],
+            graphics: Default::default(),
+            placement: [0; 9],
         }
     }
 
     pub fn write(&mut self, bytes: &[u8]) {
-        self.parser.advance(&mut self.term, bytes);
+        if self.graphics.enabled {
+            self.write_graphics(bytes);
+        } else {
+            self.parser.advance(&mut self.term, bytes);
+        }
         self.drain();
     }
 
@@ -181,6 +205,10 @@ impl Terminal {
         let queued = std::mem::take(&mut *self.queue.0.borrow_mut());
         for event in queued {
             match event {
+                // Primary device attributes; 4 stands for sixel.
+                Event::PtyWrite(s) if self.graphics.enabled && s == "\x1b[?6c" => {
+                    push_event(&mut self.events, E_DATA, "\x1b[?62;4;22c");
+                }
                 Event::PtyWrite(s) => push_event(&mut self.events, E_DATA, &s),
                 Event::Title(s) => push_event(&mut self.events, E_TITLE, &s),
                 Event::ResetTitle => push_event(&mut self.events, E_TITLE, ""),
@@ -229,6 +257,11 @@ impl Terminal {
         }
         if f.contains(Flags::HIDDEN) {
             fg = bg;
+        }
+        if let Some(tile) = cell.image() {
+            let flags = [(selected, F_SELECTED), (default_bg, F_DEFAULT_BG)];
+            let flags = flags.iter().filter(|(on, _)| *on).fold(F_IMAGE, |all, (_, bit)| all | bit);
+            return [tile.placement.serial, tile.x as u32 | (tile.y as u32) << 16, bg, flags];
         }
         let mut out = 0;
         let mut set = |on: bool, bit: u32| {
@@ -448,7 +481,10 @@ export! {
     }
     fn tm_events(t) -> *const u8 { t.events.as_ptr() }
     fn tm_events_len(t) -> u32 { t.events.len() as u32 }
-    fn tm_events_clear(t) { t.events.clear() }
+    fn tm_events_clear(t) {
+        // Do not hold on to the space of a large picture.
+        if t.events.capacity() > 1 << 20 { t.events = Vec::new() } else { t.events.clear() }
+    }
     fn tm_resize(t, cols: u32, rows: u32) {
         t.term.resize(Size { cols: cols.max(2) as usize, rows: rows.max(1) as usize });
     }
@@ -483,6 +519,18 @@ export! {
     fn tm_cell_link(t, x: u32, y: u32) -> u32 {
         let link = t.term.grid()[t.view_point(x as usize, y as usize)].hyperlink();
         t.set_text(link.map(|l| l.uri().to_owned()))
+    }
+    fn tm_placement(t, x: u32, y: u32) -> *const u32 {
+        let point = t.view_point(x as usize, y as usize);
+        t.placement = [0; 9];
+        if let Some(tile) = t.term.grid()[point].image() {
+            let p = &tile.placement;
+            t.placement[0] = *p.image;
+            for (slot, value) in t.placement[1..].iter_mut().zip(p.source.iter().chain(&p.dest)) {
+                *slot = value.to_bits();
+            }
+        }
+        t.placement.as_ptr()
     }
     fn tm_scroll(t, lines: i32) { t.term.scroll_display(Scroll::Delta(lines)) }
     fn tm_scroll_bottom(t) { t.term.scroll_display(Scroll::Bottom) }
@@ -538,7 +586,8 @@ export! {
         if let Some(slot) = t.palette.get_mut(index as usize) { *slot = color }
     }
     fn tm_set_cell_px(t, width: u32, height: u32) { t.cell_px = (width as u16, height as u16) }
-    fn tm_set_options(t, scrollback: u32, shape: u32, blink: u32, bold_is_bright: u32, kitty: u32) {
+    fn tm_set_options(t, scrollback: u32, shape: u32, blink: u32, bold_is_bright: u32, kitty: u32, images: u32) {
+        t.graphics.enable(images != 0);
         t.config.kitty_keyboard = kitty != 0;
         t.bold_is_bright = bold_is_bright != 0;
         t.config.scrolling_history = scrollback as usize;

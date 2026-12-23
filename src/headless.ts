@@ -1,4 +1,4 @@
-import { Color, Core, type Mode } from './core';
+import { Color, Core, type EncodedImage, type Mode } from './core';
 import { Emitter, type Disposable } from './emitter';
 import { SearchText, searchPattern, type SearchOptions, type SearchResult } from './search';
 
@@ -31,6 +31,8 @@ export interface TerminalOptions {
   scrollbar?: boolean;
   /** Let programs turn on the kitty keyboard protocol, which tells apart keys such as Enter and Shift+Enter. */
   kittyKeyboard?: boolean;
+  /** Show pictures sent as sixel or with the iTerm2 or kitty protocol. */
+  images?: boolean;
   /** Accepted for xterm.js compatibility; has no effect. */
   allowProposedApi?: boolean;
 }
@@ -39,7 +41,7 @@ export const DEFAULT_OPTIONS = {
   cols: 80, rows: 24, scrollback: 1000,
   fontFamily: 'monospace', fontSize: 15, lineHeight: 1, fontWeight: 'normal', fontWeightBold: 'bold',
   cursorBlink: false, cursorStyle: 'block', drawBoldTextInBrightColors: true, theme: {} as Theme,
-  macOptionIsMeta: false, disableStdin: false, autoFit: false, scrollbar: true, kittyKeyboard: false, allowProposedApi: false,
+  macOptionIsMeta: false, disableStdin: false, autoFit: false, scrollbar: true, kittyKeyboard: false, images: true, allowProposedApi: false,
 } satisfies Required<TerminalOptions>;
 
 const ANSI: [keyof Theme, string][] = [
@@ -122,6 +124,8 @@ export class HeadlessTerminal {
       title: text => this.titleEmitter.fire(text),
       bell: () => this.bellEmitter.fire(),
       clipboard: text => this.clipboardEmitter.fire(text),
+      image: image => this.imageAdded(image),
+      imageFree: id => this.imageFreed(id),
     }, () => this.refresh());
     this.buffer = { active: new BufferView(this.core, this) };
     this.options = new Proxy(values, {
@@ -136,13 +140,17 @@ export class HeadlessTerminal {
   }
 
   private pushOptions(o: Required<TerminalOptions>): void {
-    this.core.setOptions(o.scrollback, ['block', 'underline', 'bar'].indexOf(o.cursorStyle), o.cursorBlink, o.drawBoldTextInBrightColors, o.kittyKeyboard);
+    this.core.setOptions(o.scrollback, ['block', 'underline', 'bar'].indexOf(o.cursorStyle), o.cursorBlink, o.drawBoldTextInBrightColors, o.kittyKeyboard, o.images);
     ANSI.forEach(([name, fallback], i) => this.core.setColor(i, parseColor(o.theme[name], fallback)));
     const foreground = parseColor(o.theme.foreground, '#ffffff');
     this.core.setColor(Color.Foreground, foreground);
     this.core.setColor(Color.Background, parseColor(o.theme.background, '#000000'));
     this.core.setColor(Color.Cursor, parseColor(o.theme.cursor, '#ffffff'));
   }
+
+  /** The headless terminal lets pictures take up their cells, but does not decode them. */
+  protected imageAdded(_image: EncodedImage): void {}
+  protected imageFreed(_id: number): void {}
 
   protected applyOptions(): void {
     this.pushOptions(this.options);

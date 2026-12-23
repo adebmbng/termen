@@ -22,7 +22,7 @@ socket.onmessage = event => term.write(event.data);
 
 The API follows the commonly used parts of xterm.js, including a `FitAddon`.
 Other xterm.js addons do not work. Built in: fitting, Cmd/Ctrl+click links, IME
-input, mouse reporting, selection, search and a scrollbar. In Node, use
+input, mouse reporting, selection, search, inline images and a scrollbar. In Node, use
 `HeadlessTerminal`.
 
 termen does not start processes. Pair it with a PTY such as `node-pty`.
@@ -53,6 +53,22 @@ It lies over the last column while scrolled back, or when the mouse is near the
 right edge. Turn it off with `scrollbar: false`. The theme colours are
 `scrollbarSliderBackground` and, for search, `searchMatchBackground`.
 
+### Images
+
+Programs can show images as sixel, with the iTerm2 protocol (`imgcat`) or with
+the kitty graphics protocol. PNG, JPEG, GIF (first frame only) and WebP files
+work in the last two. Turn it off with `images: false`.
+
+- Images belong to the cells they cover, so text written over one replaces that
+  part, and kitty's z-index has no effect.
+- Of the kitty protocol, animations, Unicode placeholders and reading from files
+  or shared memory are missing. Programs that ask are told so.
+- One image pixel is one device pixel, and programs that ask for the size of the
+  text area get device pixels too.
+- An image may have up to 16 million pixels. Beyond 128 MB of decoded images per
+  terminal, the oldest disappear.
+- `HeadlessTerminal` reserves the cells but does not decode images.
+
 ## Benchmarks
 
 Main-thread time per frame (lower is better), text throughput (higher is
@@ -69,7 +85,8 @@ better) and bundle size with dependencies, CSS and wasm. Best in bold.
 
 Median of 3 runs on an Apple M6 with Chrome 159, 160×40 cells at 2x scale,
 measured on 22 December 2026. An empty page costs 0.1–0.3 ms per frame.
-termen 0.1.0-alpha.3 adds features and is 274 KB (107 KB).
+termen 0.1.0-alpha.3 adds features and is 274 KB (107 KB); with inline images,
+not released yet, it is 318 KB (126 KB).
 
 What to keep in mind:
 
@@ -86,7 +103,7 @@ Run it yourself with `npm run bench`, which needs Google Chrome. The code is in
 
 ## Not done yet
 
-Screen reader output, inline images, and testing in Safari, Firefox and on
+Screen reader output, and testing in Safari, Firefox and on
 phones.
 
 ## Development

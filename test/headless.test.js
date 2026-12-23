@@ -104,7 +104,7 @@ test('modes and buffer type follow the program', () => {
 test('survives random input and resizes', () => {
   let seed = 42;
   const random = n => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) % n;
-  const parts = ['\x1b[', '\x1b]8;;http://x\x07', '\x1b]', '\x07', ';', '?', 'H', 'J', 'K', 'm', 'r', 'L', 'M', 'P', '@', 'S', 'T', 'h', 'l', '1049', '2026', '9999999', '38;2;1;2;3', '\r\n', '\t', '你', '👩‍👧', 'e\u0301', '\x1bM', '\x1bc', 'text'];
+  const parts = ['\x1bPq', '#1!99~-', '\x1b_Ga=T,i=1,s=1,v=1;AAAAAA==', '\x1b_Ga=d', '\x1b_Ga=p,i=1,C=1,c=9,r=9', '\x1b\\', '\x1b]1337;File=inline=1:R0lGODlhKAAUAA==\x07', '\x1b[', '\x1b]8;;http://x\x07', '\x1b]', '\x07', ';', '?', 'H', 'J', 'K', 'm', 'r', 'L', 'M', 'P', '@', 'S', 'T', 'h', 'l', '1049', '2026', '9999999', '38;2;1;2;3', '\r\n', '\t', '你', '👩‍👧', 'e\u0301', '\x1bM', '\x1bc', 'text'];
   const t = new HeadlessTerminal({ cols: 20, rows: 5, scrollback: 30 });
   for (let i = 0; i < 40000; i++) {
     t.write(random(9) ? parts[random(parts.length)] : Uint8Array.of(random(256), random(256)));
@@ -192,4 +192,14 @@ test('the kitty keyboard protocol is opt-in', () => {
   const ask = options => { const t = new HeadlessTerminal(options); let sent = ''; t.onData(v => { sent += v; }); t.write('\x1b[>5u\x1b[?u'); return sent; };
   assert.equal(ask({}), '');
   assert.equal(ask({ kittyKeyboard: true }), '\x1b[?5u');
+});
+
+test('pictures take up cells', () => {
+  const t = new HeadlessTerminal({ cols: 20, rows: 6 });
+  let sent = '';
+  t.onData(v => { sent += v; });
+  // Cells count as 10×20 pixels.
+  t.write('a\x1bPq"1;1;30;40\x1b\\b\x1b[c');
+  assert.deepEqual(lines(t).slice(0, 2), ['a', ' b']);
+  assert.equal(sent, '\x1b[?62;4;22c');
 });

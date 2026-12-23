@@ -17,7 +17,7 @@ use crate::event::{Event, EventListener};
 use crate::grid::{Dimensions, Grid, GridIterator, Scroll};
 use crate::index::{self, Boundary, Column, Direction, Line, Point, Side};
 use crate::selection::{Selection, SelectionRange, SelectionType};
-use crate::term::cell::{Cell, Flags, LineLength};
+use crate::term::cell::{Cell, Flags, LineLength, Placement, Tile};
 use crate::term::color::Colors;
 use crate::vi_mode::{ViModeCursor, ViMotion};
 use crate::vte::ansi::{
@@ -525,6 +525,67 @@ impl<T> Term<T> {
         self.mark_fully_damaged();
     }
 
+    /// Show a picture over the cells right and down of the cursor, cut at the
+    /// right edge. With `scroll` the screen scrolls to make room and the cursor
+    /// ends on the last row. Without it the picture is also cut at the bottom,
+    /// and the cursor stays.
+    pub fn place_image(&mut self, placement: Arc<Placement>, cols: usize, rows: usize, scroll: bool)
+    where
+        T: EventListener,
+    {
+        let Point { mut line, column: Column(left) } = self.grid.cursor.point;
+        let right = cmp::min(left + cols, self.columns());
+        for y in 0..rows {
+            if y > 0 && scroll {
+                let scrolls = line + 1 == self.scroll_region.end;
+                self.linefeed();
+                if self.grid.cursor.point.line == line && !scrolls {
+                    break;
+                }
+                line = self.grid.cursor.point.line;
+            } else if y > 0 {
+                line += 1;
+                if line >= self.screen_lines() {
+                    break;
+                }
+            }
+
+            // Do not leave half of a wide character behind.
+            let row = &mut self.grid[line];
+            if left > 0 && row[Column(left)].flags.contains(Flags::WIDE_CHAR_SPACER) {
+                row[Column(left - 1)].clear_wide();
+            }
+            if right < row.len() {
+                row[Column(right)].flags.remove(Flags::WIDE_CHAR_SPACER);
+            }
+            for x in left..right {
+                let placement = placement.clone();
+                row[Column(x)].set_image(Tile { placement, x: (x - left) as u16, y: y as u16 });
+            }
+        }
+        if scroll {
+            self.grid.cursor.input_needs_wrap = false;
+        }
+        self.mark_fully_damaged();
+    }
+
+    /// Erase placements, which nothing but their cells and `gone` may refer to.
+    pub fn remove_images(&mut self, gone: &[Arc<Placement>]) {
+        // Upwards, as the search can stop when no cell is left.
+        for line in (self.topmost_line().0..self.screen_lines() as i32).rev().map(Line) {
+            if gone.iter().all(|p| Arc::strong_count(p) == 1) {
+                break;
+            }
+            for column in (0..self.columns()).map(Column) {
+                let tile = self.grid[line][column].image();
+                if tile.is_some_and(|t| gone.iter().any(|p| p.serial == t.placement.serial)) {
+                    self.grid[line][column].extra = None;
+                }
+            }
+        }
+        self.mark_fully_damaged();
+    }
+
     /// Convert the active selection to a String.
     pub fn selection_to_string(&self) -> Option<String> {
         let selection_range = self.selection.as_ref().and_then(|s| s.to_range(self))?;
@@ -672,6 +733,17 @@ impl<T> Term<T> {
         let min_delta = cmp::min(0, num_lines as i32 - self.grid.cursor.point.line.0 - 1);
         delta = cmp::min(cmp::max(delta, min_delta), history_size as i32);
         self.vi_mode_cursor.point.line += delta;
+
+        // Cut pictures at the new edge, since wrapping would tear them into strips.
+        for grid in [&mut self.grid, &mut self.inactive_grid] {
+            for line in (grid.topmost_line().0..old_lines as i32).map(Line) {
+                for column in (num_cols..old_cols).map(Column) {
+                    if grid[line][column].image().is_some() {
+                        grid[line][column] = Cell::default();
+                    }
+                }
+            }
+        }
 
         let is_alt = self.mode.contains(TermMode::ALT_SCREEN);
         self.grid.resize(!is_alt, num_lines, num_cols);

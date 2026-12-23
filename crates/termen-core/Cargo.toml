@@ -10,3 +10,4 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 alacritty-core = { path = "../alacritty-core" }
+memchr = "2"

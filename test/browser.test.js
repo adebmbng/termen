@@ -258,3 +258,96 @@ test('Ctrl+Shift+V is left to the browser to paste, except on macOS', async () =
   assert.equal(await press('MacIntel', 0), true);
   assert.equal(await sent(), '\x16');
 });
+
+// --- pictures ---
+
+/** Colour in the middle of a cell. */
+const middle = (x, y) => page.evaluate(([x, y]) => {
+  const c = document.querySelector('.termen canvas'), w = c.width / term.cols, h = c.height / term.rows;
+  return c.getContext('2d').getImageData((x + 0.5) * w, (y + 0.5) * h, 1, 1).data.slice(0, 3).join();
+}, [x, y]);
+/** Base64 of a picture file with a red left and a blue right half. */
+const file = (width, height, type) => page.evaluate(async ([width, height, type]) => {
+  const c = new OffscreenCanvas(width, height), ctx = c.getContext('2d');
+  ctx.fillStyle = '#f00'; ctx.fillRect(0, 0, width / 2, height);
+  ctx.fillStyle = '#00f'; ctx.fillRect(width / 2, 0, width / 2, height);
+  const bytes = new Uint8Array(await (await c.convertToBlob({ type, quality: 1 })).arrayBuffer());
+  return btoa(Array.from(bytes, b => String.fromCharCode(b)).join(''));
+}, [width, height, type]);
+const write = data => page.evaluate(data => term.write(data), data);
+const decoded = () => page.waitForFunction(() => { const all = [...term.images.pictures.values()]; return all.length && all.every(Boolean); }).then(frame);
+const pictures = () => page.evaluate(() => term.images.pictures.size);
+const [BLACK, RED, GREEN, BLUE] = ['0,0,0', '255,0,0', '0,255,0', '0,0,255'];
+const near = (actual, wanted) => assert.ok(actual.split(',').every((v, i) => Math.abs(v - wanted.split(',')[i]) < 8), `${actual} is not ${wanted}`);
+
+test('sixel pictures scroll, are overwritten by text, and are freed', async () => {
+  const [w, h] = await page.evaluate(() => term.renderer.deviceCell);
+  // Two cells wide and two rows high, in bands of six pixels.
+  const bands = Math.floor(h * 2 / 6);
+  await write(`\x1b[?25l\r\n\x1bPq#1;2;0;100;0${`#1!${w * 2}~-`.repeat(bands)}\x1b\\`);
+  await frame();
+  assert.deepEqual([await middle(0, 0), await middle(0, 1), await middle(1, 1), await middle(2, 1), await middle(0, 2)], [BLACK, GREEN, GREEN, BLACK, GREEN]);
+  await write('\x1b[2;1H ');
+  await frame();
+  assert.deepEqual([await middle(0, 1), await middle(1, 1)], [BLACK, GREEN]);
+  await page.evaluate(() => { term.write(`\x1b[${term.rows}H\n`); });
+  await frame();
+  assert.deepEqual([await middle(1, 0), await middle(0, 1), await middle(0, 2)], [GREEN, GREEN, BLACK]);
+  assert.equal(await pictures(), 1);
+  await write('\x1b[1;1H\x1b[J');
+  await page.evaluate(() => term.write('\n'.repeat(3000)));
+  assert.equal(await pictures(), 0);
+});
+
+for (const type of ['image/png', 'image/jpeg', 'image/webp']) test(`shows ${type} sent the iTerm2 way`, async () => {
+  await write(`\x1b[?25lab\x1b]1337;File=inline=1;width=4;height=2;preserveAspectRatio=0:${await file(40, 40, type)}\x07c`);
+  await decoded();
+  near(await middle(2, 0), RED); near(await middle(3, 1), RED); near(await middle(4, 0), BLUE); near(await middle(5, 1), BLUE);
+  assert.equal(await page.evaluate(() => term.buffer.active.getLine(1).translateToString(true)), '      c');
+});
+
+test('kitty: chunks, cropping, replies and deletion', async () => {
+  const data = await file(40, 40, 'image/png'), half = data.length >> 3 << 2;
+  await write(`\x1b[?25l\x1b_Ga=T,f=100,i=5,c=4,r=2,m=1;${data.slice(0, half)}\x1b\\\x1b_Gm=0;${data.slice(half)}\x1b\\`);
+  assert.equal(await sent(), '\x1b_Gi=5;OK\x1b\\');
+  await write('\x1b[5;1H\x1b_Ga=p,i=5,x=20,w=20,c=2,r=1,q=2\x1b\\');
+  await decoded();
+  assert.deepEqual([await middle(0, 0), await middle(3, 1), await middle(0, 4), await middle(1, 4)], [RED, BLUE, BLUE, BLUE]);
+  await write('\x1b_Ga=d,d=I,i=5\x1b\\');
+  await frame();
+  assert.deepEqual([await middle(0, 0), await middle(0, 4), await pictures()], [BLACK, BLACK, 0]);
+});
+
+test('kitty: raw pixels, also compressed', async () => {
+  const [raw, zipped] = await page.evaluate(async () => {
+    const rgb = new Uint8Array(30 * 30 * 3).map((_, i) => i % 3 === 1 ? 255 : 0);
+    const zip = new Uint8Array(await new Response(new Blob([rgb]).stream().pipeThrough(new CompressionStream('deflate'))).arrayBuffer());
+    return [rgb, zip].map(bytes => btoa(Array.from(bytes, b => String.fromCharCode(b)).join('')));
+  });
+  await write(`\x1b[?25l\x1b_Ga=T,f=24,s=30,v=30,c=2,r=1;${raw}\x1b\\\x1b_Ga=T,f=24,s=30,v=30,c=2,r=1,o=z;${zipped}\x1b\\`);
+  await decoded();
+  assert.deepEqual([await middle(0, 0), await middle(3, 0), await middle(4, 0)], [GREEN, GREEN, BLACK]);
+});
+
+test('damaged pictures and the images option', async () => {
+  const data = await file(40, 40, 'image/png');
+  await write(`\x1b]1337;File=inline=1:${data.slice(0, 48)}\x07\x1b_Ga=T,f=32,s=9,v=9,o=z;AAAA\x1b\\ok`);
+  await frame();
+  assert.match(await page.evaluate(() => term.buffer.active.getLine(term.buffer.active.cursorY).translateToString(true)), /ok$/);
+  await page.evaluate(() => { term.reset(); term.options.images = false; });
+  await write(`\x1b]1337;File=inline=1:${data}\x07ok\x1b_Gi=1,a=q,s=1,v=1;AAAAAA==\x1b\\`);
+  assert.equal(await sent(), '');
+  assert.equal(await page.evaluate(() => term.buffer.active.getLine(0).translateToString(true)), 'ok');
+});
+
+test('pictures written before the terminal is opened are shown', async () => {
+  const data = await file(40, 40, 'image/png');
+  await page.evaluate(data => {
+    term.dispose();
+    window.term = new Termen.Terminal({ cols: 20, rows: 5 });
+    term.write(`\x1b[?25l\x1b]1337;File=inline=1;width=4;height=2;preserveAspectRatio=0:${data}\x07`);
+    term.open(document.querySelector('#t'));
+  }, data);
+  await decoded();
+  assert.deepEqual([await middle(0, 0), await middle(3, 1)], [RED, BLUE]);
+});
