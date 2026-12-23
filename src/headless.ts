@@ -31,6 +31,11 @@ export interface TerminalOptions {
   scrollbar?: boolean;
   /** Let programs turn on the kitty keyboard protocol, which tells apart keys such as Enter and Shift+Enter. */
   kittyKeyboard?: boolean;
+  /**
+   * Send words while the keyboard is still composing them, with backspaces when it corrects them.
+   * On by default on Android, where keyboards compose every word. Chinese, Japanese and Korean text waits.
+   */
+  liveComposition?: boolean;
   /** Show pictures sent as sixel or with the iTerm2 or kitty protocol. */
   images?: boolean;
   /** Accepted for xterm.js compatibility; has no effect. */
@@ -42,6 +47,7 @@ export const DEFAULT_OPTIONS = {
   fontFamily: 'monospace', fontSize: 15, lineHeight: 1, fontWeight: 'normal', fontWeightBold: 'bold',
   cursorBlink: false, cursorStyle: 'block', drawBoldTextInBrightColors: true, theme: {} as Theme,
   macOptionIsMeta: false, disableStdin: false, autoFit: false, scrollbar: true, kittyKeyboard: false, images: true, allowProposedApi: false,
+  liveComposition: /Android/.test(globalThis.navigator?.userAgent ?? ''),
 } satisfies Required<TerminalOptions>;
 
 const ANSI: [keyof Theme, string][] = [

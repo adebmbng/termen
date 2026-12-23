@@ -8,6 +8,8 @@ import { Scrollbar } from './scrollbar';
 import { SearchText } from './search';
 
 const URL_PATTERN = /\bhttps?:\/\/[^\s"'<>`{}|\\^│]+/g;
+/** Scripts whose composition is a draft to pick from, not text being typed. */
+const DRAFT = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Bopomofo}]/u;
 const isMac = () => /Mac|iP(hone|ad|od)/.test(globalThis.navigator?.platform ?? '');
 
 /** A link under the mouse, with its cells on each row. */
@@ -26,6 +28,8 @@ export class Terminal extends HeadlessTerminal {
   private blinkOn = true;
   private focused = false;
   private composing = false;
+  /** The part of the composition that was already sent. */
+  private composed = '';
   private lastCursor = -1;
   private hover: Link | undefined;
   private touched = new Set<number>();
@@ -165,7 +169,7 @@ export class Terminal extends HeadlessTerminal {
     renderer.resize(cols, rows);
     const info = core.info();
     const y = info.cursorY + info.displayOffset;
-    const visible = core.mode('showCursor', info.modes) && y < rows && !this.composing && (!info.cursorBlink || !this.focused || this.blinkOn);
+    const visible = core.mode('showCursor', info.modes) && y < rows && (!this.composing || !!this.composed) && (!info.cursorBlink || !this.focused || this.blinkOn);
     if (this.lastCursor >= 0) touched.add(this.lastCursor);
     if (visible) touched.add(y);
     this.lastCursor = visible ? y : -1;
@@ -259,8 +263,12 @@ export class Terminal extends HeadlessTerminal {
       if (!this.composing && !handledDelete && (e as InputEvent).inputType === 'deleteContentBackward') { e.preventDefault(); this.type('\x7f'); }
     });
     this.listen(area, 'input', () => { if (!this.composing) this.flush(area); });
-    this.listen(area, 'compositionstart', () => { this.composing = true; this.showPreedit(''); });
-    this.listen(area, 'compositionupdate', e => this.showPreedit(e.data));
+    this.listen(area, 'compositionstart', () => { this.composing = true; this.composed = ''; this.showPreedit(''); });
+    this.listen(area, 'compositionupdate', e => {
+      const live = this.options.liveComposition && !DRAFT.test(e.data);
+      if (this.options.liveComposition) this.amend(live ? e.data : '');
+      this.showPreedit(live ? '' : e.data);
+    });
     this.listen(area, 'compositionend', () => {
       this.composing = false;
       this.preedit!.style.display = 'none';
@@ -305,7 +313,19 @@ export class Terminal extends HeadlessTerminal {
   private flush(area: HTMLTextAreaElement): void {
     const text = area.value;
     area.value = '';
-    if (text) this.type(text.replace(/\n/g, '\r'));
+    this.amend(text.replace(/\n/g, '\r'));
+    this.composed = '';
+  }
+
+  /** Turn what was sent of the composition into `text`. */
+  private amend(text: string): void {
+    const old = [...this.composed], next = [...text];
+    let same = 0;
+    while (same < old.length && old[same] === next[same]) same++;
+    this.composed = text;
+    // One at a time, as if typed: programs may take a longer chunk for a paste.
+    for (let i = same; i < old.length; i++) this.type('\x7f');
+    if (same < next.length) this.type(next.slice(same).join(''));
   }
 
   private showPreedit(text: string): void {
